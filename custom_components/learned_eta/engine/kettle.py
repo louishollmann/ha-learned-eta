@@ -7,7 +7,10 @@ A heating run has three parts, and each one counts with its duration:
 * tail (boiling only): from `boil_target - 2` until the kettle switches off
 
 Before the first degree of rise the engine estimates with learned values;
-afterwards it uses the measured rate over the last few degree steps.
+afterwards it fits a line through the degree steps of the last seconds. The
+kettle reports whole degrees at irregular moments (0.5 to 3 s apart), so the
+rate of a few steps alone jumps around; the fit and a smoothed remaining time
+keep the countdown steady.
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .common import Estimate, ProgressSmoother, ema
+from .common import Estimate, ProgressSmoother, RemainingSmoother, ema
 
 PHASE_WAITING = "waiting"
 PHASE_RUNNING = "running"
@@ -28,9 +31,11 @@ DEFAULT_PARAMS: dict[str, float] = {
     "tail_s": 15.0,  # seconds from boil_target - 2 until switch-off
 }
 
-CAUTION = 0.7  # assume a slower rate until the real one is measured
-RATE_WINDOW_STEPS = 4  # measured rate = last N degree steps
-FULL_TRUST_AFTER = 4.0  # degrees of rise until the measurement counts fully
+CAUTION = 0.85  # assume a slightly slower rate until the real one is measured
+RATE_WINDOW_S = 25.0  # measured rate = line fit over the steps of the last N seconds
+MIN_FIT_STEPS = 3
+FULL_TRUST_AFTER = 10.0  # degrees of rise until the measurement counts fully
+REMAINING_TAU_S = 5.0  # time constant of the shown remaining time
 LEARN_MIN_RISE = 15.0  # degrees of rise needed to learn from a run
 LEARN_WEIGHT = 0.3
 
@@ -61,6 +66,7 @@ class KettleEngine:
         self.params: dict[str, float] = {**DEFAULT_PARAMS, **(params or {})}
         self.run: KettleRun | None = None
         self.smoother = ProgressSmoother()
+        self.countdown = RemainingSmoother(REMAINING_TAU_S)
         self.last_estimate = Estimate(0.0, 0.0, "idle")
 
     # ---- run control -------------------------------------------------
@@ -91,6 +97,7 @@ class KettleEngine:
         )
         self.smoother = ProgressSmoother()
         rest = self._remaining(now)
+        self.countdown = RemainingSmoother(REMAINING_TAU_S, rest)
         self.run.estimate_at_start = rest
         self.last_estimate = Estimate(0.0, rest, PHASE_WAITING)
 
@@ -110,7 +117,7 @@ class KettleEngine:
             return self.last_estimate
         dt = max(now - run.last_tick, 0.0)
         run.last_tick = now
-        rest = self._remaining(now)
+        rest = self.countdown.step(dt, self._remaining(now))
         value = self.smoother.step(dt, rest)
         elapsed = now - run.started
         if not run.trace or elapsed - run.trace[-1][0] >= 5:
@@ -191,11 +198,31 @@ class KettleEngine:
         if not run.steps:
             to_go = max(run.end_temp - run.start_temp - 1.0, 0.0)
             return max(run.lag_s - elapsed, 2.0) + to_go / prior + run.tail_s
-        last_t, last_temp = run.steps[-1]
-        ref_t, ref_temp = run.steps[max(len(run.steps) - 1 - RATE_WINDOW_STEPS, 0)]
-        measured = (last_temp - ref_temp) / (last_t - ref_t) if last_t > ref_t else prior
+        measured = self._fitted_rate(now)
         weight = min((run.max_temp - run.steps[0][1]) / FULL_TRUST_AFTER, 1.0)
+        if measured is None:
+            measured, weight = prior, 0.0
         rate = max(weight * measured + (1 - weight) * prior, 0.05)
-        since_step = now - last_t
-        to_go = max(run.end_temp - run.max_temp, 0.0) / rate
-        return max(to_go - min(since_step, 1.0 / rate), 0.5) + run.tail_s
+        # the water keeps warming between two reported degrees
+        last_t, last_temp = run.steps[-1]
+        temp_now = last_temp + min((now - last_t) * rate, 0.9)
+        to_go = max(run.end_temp - temp_now, 0.0) / rate
+        return max(to_go, 0.5) + run.tail_s
+
+    def _fitted_rate(self, now: float) -> float | None:
+        """Least-squares slope through the recent degree steps (degrees/s)."""
+        run = self.run
+        assert run is not None
+        recent = [(t, c) for t, c in run.steps if t >= now - RATE_WINDOW_S]
+        if len(recent) < MIN_FIT_STEPS:
+            recent = run.steps[-MIN_FIT_STEPS:]
+        if len(recent) < 2:
+            return None
+        n = len(recent)
+        mean_t = sum(t for t, _ in recent) / n
+        mean_c = sum(c for _, c in recent) / n
+        var = sum((t - mean_t) ** 2 for t, _ in recent)
+        if var <= 0:
+            return None
+        slope = sum((t - mean_t) * (c - mean_c) for t, c in recent) / var
+        return slope if slope > 0 else None

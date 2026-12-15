@@ -36,6 +36,31 @@ class ProgressSmoother:
         self.value = max(self.value, min(value, self.cap))
 
 
+class RemainingSmoother:
+    """Steady countdown from a jumpy remaining-time estimate.
+
+    Every tick the shown value counts down by dt and then moves a share
+    dt / tau towards the newest estimate, so single outliers barely show and
+    a real change of pace comes through within a few seconds.
+    """
+
+    def __init__(self, tau: float, start: float | None = None) -> None:
+        self.tau = tau
+        self.value = start
+
+    def step(self, dt: float, estimate: float | None) -> float | None:
+        if estimate is None:
+            self.value = None
+            return None
+        if self.value is None:
+            self.value = estimate
+            return estimate
+        shown = max(self.value - dt, 0.0)
+        shown += (estimate - shown) * min(dt / self.tau, 1.0)
+        self.value = max(shown, min(estimate, 0.5))
+        return self.value
+
+
 def ema(old: float, new: float, weight: float = 0.3) -> float:
     """Exponential moving average; `weight` is the share of the new value."""
     return (1.0 - weight) * old + weight * new

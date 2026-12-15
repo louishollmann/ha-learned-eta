@@ -8,6 +8,11 @@ nothing has to be put back afterwards.
 The bar grows smoothly towards the estimated end: the LED at the front
 fades in, and every few seconds a brighter pulse runs from the start to
 the front of the bar and fades out there.
+
+If the strip is on, the bar is laid over its light: the integration reads
+the strip's state (colour, brightness) and draws it underneath, so the rest
+of the strip keeps glowing. At the end the bar fades back into that light
+(or into darkness), and when WLED takes over again nothing jumps.
 """
 
 from __future__ import annotations
@@ -42,6 +47,12 @@ DRGB = 2
 FRAME_TIMEOUT_S = 2  # WLED goes back to its own state this long after the last frame
 FRAME_INTERVAL_S = 0.05
 DEFAULT_UDP_PORT = 21324
+STATE_POLL_S = 3.0  # how often the strip's own state is read for the background
+FADE_OUT_S = 2.5  # the bar fades back into the strip's own light this fast
+BACKGROUND_TAU_S = 0.7  # changes of the strip's own light blend in this fast
+OVERLAY_HIDE = 0.8  # share of the strip's own light the bar covers
+REFERENCE_BRI = 180  # WLED brightness the bar levels were tuned at
+DEFAULT_COLOR_GAMMA = 2.8  # WLED's default colour gamma
 
 BAR_LEVEL = 0.65  # perceived brightness of the bar
 PULSE_LEVEL = 0.88  # perceived brightness at the peak of the pulse
@@ -94,18 +105,56 @@ def pulse_interval(estimate: Estimate, count: int) -> float:
     return min(max(2.0 * per_led, PULSE_EVERY_MIN_S), PULSE_EVERY_MAX_S)
 
 
+Pixels = list[tuple[float, float, float]]
+
+
+def background_from_state(state: dict, count: int, gamma: float) -> tuple[Pixels, int]:
+    """What the strip shows by itself, in realtime units, and its brightness.
+
+    Realtime data skips WLED's colour gamma but is scaled by the master
+    brightness (the last one, if the strip is off), so a segment colour c
+    looks the same as realtime value 255 * (c / 255) ** gamma.
+    Effects are drawn as their primary colour.
+    """
+    bri = max(int(state.get("bri") or 255), 1)
+    pixels: Pixels = [(0.0, 0.0, 0.0)] * count
+    if not state.get("on"):
+        return pixels, bri
+    for seg in state.get("seg") or []:
+        if not isinstance(seg, dict) or seg.get("on") is False:
+            continue
+        cols = seg.get("col") or []
+        if not cols or not isinstance(cols[0], list) or len(cols[0]) < 3:
+            continue
+        r, g, b = (float(v) for v in cols[0][:3])
+        white = float(cols[0][3]) if len(cols[0]) > 3 else 0.0
+        opacity = float(seg.get("bri", 255)) / 255.0
+        pixel = tuple(255.0 * (min(c + white, 255.0) * opacity / 255.0) ** gamma for c in (r, g, b))
+        start = max(int(seg.get("start", 0)), 0)
+        stop = min(int(seg.get("stop", count)), count)
+        for i in range(start, stop):
+            pixels[i] = pixel
+    return pixels, bri
+
+
 def render(
     count: int,
     percent: float,
     color: tuple[int, int, int],
     brightness: float,
     pulse_pos: float | None,
-) -> bytes:
-    """RGB bytes for one frame."""
+    background: Pixels | None = None,
+    gain: float = 1.0,
+) -> Pixels:
+    """One frame in realtime units (0..255 per channel, not yet clipped).
+
+    `gain` makes up for the strip's master brightness, which WLED applies to
+    realtime data too; `background` is the strip's own light under the bar.
+    """
     lit = max(min(percent, 100.0), 0.0) / 100.0 * count
     full = int(lit)
     frac = lit - full
-    out = bytearray()
+    out: Pixels = []
     for i in range(count):
         if i < full:
             level = BAR_LEVEL
@@ -117,9 +166,20 @@ def render(
             fade = min(max((lit - pulse_pos) / PULSE_FADE_LEDS, 0.0), 1.0)
             amp = math.exp(-(((i - pulse_pos) / PULSE_WIDTH) ** 2)) * fade
             level += (PULSE_LEVEL - BAR_LEVEL) * amp * min(level / BAR_LEVEL, 1.0)
-        value = (level**GAMMA) * brightness
-        out += bytes(min(round(c * value), 255) for c in color)
-    return bytes(out)
+        value = (level**GAMMA) * brightness * gain
+        cover = 1.0 - OVERLAY_HIDE * min(level / BAR_LEVEL, 1.0)
+        under = background[i] if background else (0.0, 0.0, 0.0)
+        out.append(tuple(u * cover + c * value for u, c in zip(under, color)))
+    return out
+
+
+def blend(a: Pixels, b: Pixels, share: float) -> Pixels:
+    """`share` of b over a."""
+    return [tuple(x + (y - x) * share for x, y in zip(p, q)) for p, q in zip(a, b)]
+
+
+def to_bytes(pixels: Pixels) -> bytes:
+    return bytes(min(max(round(c), 0), 255) for p in pixels for c in p)
 
 
 class WledDisplay:
@@ -139,6 +199,12 @@ class WledDisplay:
         self._next_pulse = 0.0
         self._full = 0  # LEDs fully on
         self._fade_start: float | None = None  # the next LED is fading in since
+        self._gamma = DEFAULT_COLOR_GAMMA
+        self._bri: int | None = None  # the strip's master brightness
+        self._bg_target: Pixels | None = None  # the strip's own light
+        self._bg: Pixels | None = None  # ... as drawn, blending into changes
+        self._poll_task: asyncio.Task | None = None
+        self._polled_at = 0.0
 
     @callback
     def update(
@@ -182,6 +248,12 @@ class WledDisplay:
             except (ClientError, TimeoutError, KeyError, ValueError, TypeError) as err:
                 _LOGGER.warning("WLED %s did not answer (%s), no progress bar", self.host, err)
                 return False
+            cfg = await self._get_json("cfg")
+            try:
+                gc = cfg["light"]["gc"] if cfg else {}
+                self._gamma = float(gc["val"]) if float(gc["col"]) > 1.0 else 1.0
+            except (KeyError, ValueError, TypeError):
+                self._gamma = DEFAULT_COLOR_GAMMA
         if self._transport is None:
             try:
                 self._transport, _ = await self.hass.loop.create_datagram_endpoint(
@@ -192,26 +264,80 @@ class WledDisplay:
                 return False
         return True
 
+    async def _get_json(self, path: str) -> dict | None:
+        try:
+            async with async_get_clientsession(self.hass).get(
+                f"http://{self.host}/json/{path}", timeout=ClientTimeout(total=3)
+            ) as resp:
+                data = await resp.json()
+        except (ClientError, TimeoutError, ValueError) as err:
+            _LOGGER.debug("WLED %s: reading %s failed (%s)", self.host, path, err)
+            return None
+        return data if isinstance(data, dict) else None
+
+    async def _poll(self) -> None:
+        """Read what the strip shows by itself (it may change during a run)."""
+        try:
+            state = await self._get_json("state")
+            if state is not None and self._count:
+                self._bg_target, self._bri = background_from_state(state, self._count, self._gamma)
+        finally:
+            self._poll_task = None
+
+    def _background(self, now: float, dt: float) -> Pixels:
+        if now - self._polled_at >= STATE_POLL_S and self._poll_task is None:
+            self._polled_at = now
+            self._poll_task = self.hass.async_create_background_task(
+                self._poll(), f"{DOMAIN} wled state {self.host}"
+            )
+        count = self._count or 0
+        target = self._bg_target or [(0.0, 0.0, 0.0)] * count
+        if self._bg is None or len(self._bg) != count:
+            self._bg = target
+        else:
+            self._bg = blend(self._bg, target, min(dt / BACKGROUND_TAU_S, 1.0))
+        return self._bg
+
     async def _run(self) -> None:
         try:
             if not await self._setup():
                 return
+            start = time.monotonic()
             self._shown = 0.0
-            self._shown_at = time.monotonic()
+            self._shown_at = start
             self._full = 0
             self._fade_start = None
-            self._next_pulse = self._shown_at + 2.0
+            self._next_pulse = start + 2.0
+            # draw the strip's own light from the first frame on
+            self._polled_at = start
+            await self._poll()
+            self._bg = None
+            last_at = time.monotonic()
+            bar: Pixels | None = None
+            fading_since: float | None = None
             while True:
                 now = time.monotonic()
+                background = self._background(now, now - last_at)
+                last_at = now
                 visible = self._visible(now)
-                if not visible:
+                if visible:
+                    fading_since = None
+                    bar = self._frame(visible, now, background)
+                    self._send(bar)
+                elif bar is None:
                     break
-                self._send(self._frame(visible, now))
+                else:
+                    # fade back into the strip's own light, then let WLED take over
+                    fading_since = fading_since or now
+                    share = min((now - fading_since) / FADE_OUT_S, 1.0)
+                    self._send(blend(bar, background, share * share * (3 - 2 * share)))
+                    if share >= 1.0:
+                        break
                 await asyncio.sleep(FRAME_INTERVAL_S)
         finally:
             self._task = None
 
-    def _frame(self, visible: list[Source], now: float) -> bytes:
+    def _frame(self, visible: list[Source], now: float, background: Pixels) -> Pixels:
         # the slowest room (or kettle) decides; any unreachable one turns it orange
         source = min(visible, key=lambda s: target_percent(s, now))
         phases = {s.estimate.phase for s in visible}
@@ -247,8 +373,15 @@ class WledDisplay:
                     pulse_pos = pos
         else:
             self._pulse_start = None
+        gain = REFERENCE_BRI / self._bri if self._bri else 1.0
         return render(
-            count, 100.0 * lit / count if count else 0.0, color, source.brightness, pulse_pos
+            count,
+            100.0 * lit / count if count else 0.0,
+            color,
+            source.brightness,
+            pulse_pos,
+            background,
+            gain,
         )
 
     def _front_led(self, count: int, now: float) -> float:
@@ -274,11 +407,14 @@ class WledDisplay:
             return float(self._full)
         return self._full + step * step * (3 - 2 * step)  # smoothstep
 
-    def _send(self, rgb: bytes) -> None:
+    def _send(self, pixels: Pixels) -> None:
         if self._transport is not None:
-            self._transport.sendto(bytes([DRGB, FRAME_TIMEOUT_S]) + rgb)
+            self._transport.sendto(bytes([DRGB, FRAME_TIMEOUT_S]) + to_bytes(pixels))
 
     def close(self) -> None:
+        if self._poll_task is not None:
+            self._poll_task.cancel()
+            self._poll_task = None
         if self._task is not None:
             self._task.cancel()
             self._task = None

@@ -17,9 +17,11 @@ from custom_components.learned_eta.wled import (
     PULSE_EVERY_MAX_S,
     PULSE_EVERY_MIN_S,
     WledDisplay,
+    background_from_state,
     pulse_interval,
     render,
     target_percent,
+    to_bytes,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
@@ -27,9 +29,34 @@ from homeassistant.helpers import entity_registry as er
 COLOR = (0, 190, 255)
 
 
-def levels(frame: bytes) -> list[float]:
+def levels(frame: list) -> list[float]:
     """Brightness of each LED, from its blue channel."""
-    return [frame[i + 2] / 255 for i in range(0, len(frame), 3)]
+    raw = to_bytes(frame)
+    return [raw[i + 2] / 255 for i in range(0, len(raw), 3)]
+
+
+ORANGE_STATE = {
+    "on": True,
+    "bri": 90,
+    "seg": [{"start": 0, "stop": 10, "on": True, "bri": 255, "col": [[255, 110, 25, 0]], "fx": 0}],
+}
+
+
+def test_background_follows_the_strip_state() -> None:
+    pixels, bri = background_from_state(ORANGE_STATE, 10, 2.8)
+    assert bri == 90
+    assert pixels[0] == (255.0, 255.0 * (110 / 255) ** 2.8, 255.0 * (25 / 255) ** 2.8)
+    assert len(set(pixels)) == 1
+    off, bri = background_from_state({**ORANGE_STATE, "on": False}, 10, 2.8)
+    assert off == [(0.0, 0.0, 0.0)] * 10 and bri == 90  # WLED reports the last brightness
+
+
+def test_bar_lies_over_the_strip_light() -> None:
+    background, _ = background_from_state(ORANGE_STATE, 10, 2.8)
+    frame = render(10, 45.0, COLOR, 1.0, None, background, 2.0)
+    assert frame[9] == background[9]  # beyond the bar: the strip's own light
+    assert frame[0][0] < background[0][0] * 0.5  # under the bar it only shines through
+    assert frame[0][2] > 0.6 * 255 * BAR_LEVEL**GAMMA  # the bar is brightened for a dim strip
 
 
 def test_bar_has_a_fading_front_led() -> None:
@@ -114,9 +141,15 @@ async def test_entry_drives_the_strip(hass: HomeAssistant) -> None:
         self._count = 10
         return True
 
+    async def fake_json(self: WledDisplay, path: str) -> dict:
+        return ORANGE_STATE
+
+    background = to_bytes(background_from_state(ORANGE_STATE, 10, 2.8)[0])
     with (
         patch.object(WledDisplay, "_setup", fake_setup),
-        patch.object(WledDisplay, "_send", lambda self, rgb: frames.append(rgb)),
+        patch.object(WledDisplay, "_get_json", fake_json),
+        patch.object(WledDisplay, "_send", lambda self, px: frames.append(to_bytes(px))),
+        patch("custom_components.learned_eta.wled.FADE_OUT_S", 0.2),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
@@ -128,13 +161,14 @@ async def test_entry_drives_the_strip(hass: HomeAssistant) -> None:
         await hass.async_block_till_done()
         await asyncio.sleep(0.2)
         assert frames and len(frames[-1]) == 30
-        assert all(f[1] <= f[0] for f in frames)  # the kettle default colour is red
+        assert frames[0] == background  # starts from the strip's own light, no jump
 
         hass.states.async_set("sensor.kettle_status", "unavailable")
         hass.states.async_set("sensor.kettle_status", "idle")
         await hass.async_block_till_done()
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(0.5)
         count = len(frames)
+        assert frames[-1] == background  # faded back into the strip's own light
         await asyncio.sleep(0.2)
         assert len(frames) == count  # stopped sending, WLED falls back by itself
         await hass.config_entries.async_unload(entry.entry_id)

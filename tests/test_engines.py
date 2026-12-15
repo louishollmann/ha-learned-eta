@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 
 from custom_components.learned_eta.engine.common import ProgressSmoother
@@ -28,7 +30,13 @@ def test_smoother_is_linear_when_estimate_is_right() -> None:
 
 @pytest.mark.parametrize(
     ("name", "max_error"),
-    [("small_from_47", 6), ("small_from_23", 6), ("small_from_24", 6), ("warm_to_55", 20)],
+    [
+        ("small_from_47", 6),
+        ("small_from_23", 6),
+        ("small_from_24", 6),
+        ("small_from_21", 6),
+        ("warm_to_55", 20),
+    ],
 )
 def test_kettle_progress_follows_time(name: str, max_error: float) -> None:
     run = KETTLE[name]
@@ -38,6 +46,16 @@ def test_kettle_progress_follows_time(name: str, max_error: float) -> None:
     assert error <= max_error
     assert _monotonic(trace)
     assert summary["learned"] is True
+
+
+@pytest.mark.parametrize("name", sorted(KETTLE))
+def test_kettle_countdown_is_steady(name: str) -> None:
+    """The kettle reports degrees at irregular moments; the countdown must not jump."""
+    trace, _ = replay_kettle(KettleEngine(), KETTLE[name])
+    remaining = [r for _, _, r, _ in trace]
+    changes = [b - (a - 1.0) for a, b in itertools.pairwise(remaining)]
+    assert max(changes) <= 4.0
+    assert min(changes) >= -8.0
 
 
 def test_kettle_learns_towards_measured_values() -> None:

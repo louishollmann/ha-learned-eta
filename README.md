@@ -17,7 +17,7 @@ A progress bar that follows the temperature sits at 0 % while the heating elemen
 
 ## How the estimates work
 
-**Kettle.** A run has a warm-up (temperature does not move yet), an almost linear rise, and, when boiling, a short boil-on until the kettle switches off. Until the first degree of rise it uses learned values (assuming a somewhat slower rate, so a full kettle does not overshoot); afterwards it uses the rate measured over the last few degrees. After each complete run the learned values move 30 % towards what was measured.
+**Kettle.** A run has a warm-up (temperature does not move yet), an almost linear rise, and, when boiling, a short boil-on until the kettle switches off. Until the first degree of rise it uses learned values (assuming a somewhat slower rate, so a full kettle does not overshoot); afterwards it fits a line through the degree steps of the last 25 seconds. Kettles report whole degrees at irregular moments, so the shown remaining time is smoothed as well and counts down steadily instead of jumping. After each complete run the learned values move 30 % towards what was measured.
 
 **Room airing.** With the window open the CO2 level falls exponentially towards an equilibrium: `C(t) = E + A·e^(−λt)`. Before the level starts to fall, λ is estimated from wind speed and the indoor/outdoor temperature difference (`λ = k·√(ΔT + c·v²)`); `k` and `c` are fitted from your past airings. Once the level falls, λ and E are fitted to the measurements. With a wide open window E is the outdoor baseline; with a tilted window or people in the room it can stay above the target, then the state becomes **Target not reachable** instead of showing a made-up time. A presence sensor helps to tell this earlier.
 
@@ -54,6 +54,12 @@ showed before, so no scene or snapshot is needed.
 - Colours: your colour while running, orange when the target is not reachable, green when done
   (green stays for up to 1 minute for a kettle and 10 minutes for a room).
 - Several entries on the same strip: the slowest one is shown.
+- If the strip is on, the bar is laid over its light: the integration reads the strip's
+  colour and brightness every few seconds and draws it underneath, so the rest of the strip
+  keeps glowing and only a little of it shines through the bar. The bar is brightened to make
+  up for a dimmed strip. Effects are drawn as their primary colour.
+- At the end the bar fades back into the strip's own light (or into darkness, if the strip is
+  off) within 2.5 seconds, so nothing jumps when WLED takes over again.
 
 ## Back up and copy learned values
 
