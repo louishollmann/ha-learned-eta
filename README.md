@@ -1,0 +1,74 @@
+# Learned ETA
+
+A Home Assistant integration that shows **how far along** something is and **how long it will still take**, and gets better with every run.
+
+It ships with two kinds of trackers:
+
+| Tracker | Follows | Shows | Learns |
+|---|---|---|---|
+| **Kettle** | status + water temperature sensor | smooth, time-based progress (0–100 %) and remaining seconds | warm-up time, heating rate, how long it boils on |
+| **Room airing** | CO2 sensor + window contacts | progress and remaining time until the CO2 level is close to fresh air | the sensor's outdoor baseline, how fast the room airs out depending on wind and indoor/outdoor temperature difference |
+
+The new sensors appear **on the existing device** (the kettle, the air quality monitor), so no helper entities pile up in your rooms.
+
+## Why time-based?
+
+A progress bar that follows the temperature sits at 0 % while the heating element warms up and then races. Learned ETA estimates the *time* each phase takes (including warm-up and boil-on), so the bar moves at an even pace from the first second. When a new measurement changes the estimate, the bar only speeds up or slows down; it never jumps or runs backwards.
+
+## How the estimates work
+
+**Kettle.** A run has a warm-up (temperature does not move yet), an almost linear rise, and, when boiling, a short boil-on until the kettle switches off. Until the first degree of rise it uses learned values (assuming a somewhat slower rate, so a full kettle does not overshoot); afterwards it uses the rate measured over the last few degrees. After each complete run the learned values move 30 % towards what was measured.
+
+**Room airing.** With the window open the CO2 level falls exponentially towards an equilibrium: `C(t) = E + A·e^(−λt)`. Before the level starts to fall, λ is estimated from wind speed and the indoor/outdoor temperature difference (`λ = k·√(ΔT + c·v²)`); `k` and `c` are fitted from your past airings. Once the level falls, λ and E are fitted to the measurements. With a wide open window E is the outdoor baseline; with a tilted window or people in the room it can stay above the target, then the state becomes **Target not reachable** instead of showing a made-up time. A presence sensor helps to tell this earlier.
+
+Closing and reopening a window within 10 seconds (for example turning it from open to tilted) counts as a changed window position, not as the end of the airing.
+
+If a source sensor is unavailable, the trackers pause (entities become unavailable) instead of guessing.
+
+## Entities
+
+Per tracker:
+
+- **Progress** (`%`)
+- **Remaining time** (seconds; unknown while the target is not reachable)
+- **State**: idle, starting, running, finishing, target not reachable, done. Attributes show what was learned and the last run.
+- **Forget learned values** (button, disabled by default)
+
+## Events
+
+- `learned_eta_finished`: a run ended (`reason`, duration, what was learned …)
+- `learned_eta_target_reached`: airing reached its target, e.g. to send a "close the window" notification
+
+## Installation (HACS)
+
+1. HACS → ⋮ → *Custom repositories* → add `https://github.com/louishollmann/ha-learned-eta` as *Integration*.
+2. Install **Learned ETA**, restart Home Assistant.
+3. *Settings → Devices & services → Add integration → Learned ETA*, then choose *Kettle* or *Room airing*.
+
+### Kettle settings
+
+- **Status values**: which states of the status sensor mean *boiling*, *heating to a set temperature*, and *done*. Starts coming from a keep-warm state are ignored.
+- **Set temperature template** (optional): for kettles that can heat to a preset, a template that returns the target, e.g. `{{ states('number.my_kettle_preset_' ~ states('select.my_kettle_active_preset') ~ '_temperature') }}`.
+
+Tested with a Xiaomi Mi Smart Kettle Pro (`yunmi.kettle.v12`) via the `mi_kettle_pro` integration.
+
+### Room airing settings
+
+- CO2 sensor and one or more window contacts (`on` = open)
+- optional: indoor temperature, weather entity (or separate outdoor temperature / wind sensors), presence sensor
+- target: baseline + 50 ppm by default; the baseline starts at 420 ppm and is learned per room
+
+Tested with IKEA ALPSTUGA (Matter) air quality monitors.
+
+## Development
+
+```bash
+pip install -r requirements_test.txt
+pytest
+```
+
+The tests replay recorded kettle runs and airings second by second (`tests/fixtures`, relative times only).
+
+## License
+
+MIT

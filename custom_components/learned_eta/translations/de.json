@@ -1,0 +1,130 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Learned ETA",
+        "description": "Was soll Learned ETA verfolgen?",
+        "menu_options": {
+          "kettle": "Wasserkocher",
+          "ventilation": "Lüften (CO2)"
+        }
+      },
+      "kettle": {
+        "title": "Wasserkocher",
+        "description": "Fortschritt und Restzeit jedes Heizvorgangs. Lernt Anlaufzeit, Aufheizrate und Nachlaufzeit.",
+        "data": {
+          "name": "Name",
+          "status_entity": "Status-Sensor",
+          "temperature_entity": "Sensor für die Wassertemperatur",
+          "boil_states": "Statuswerte für Kochen",
+          "warm_states": "Statuswerte für Erwärmen auf eine eingestellte Temperatur",
+          "done_states": "Statuswerte für fertig",
+          "ignore_from_states": "Starts aus diesen Statuswerten ignorieren (Nachheizen beim Warmhalten)",
+          "boil_target": "Siedepunkt",
+          "warm_target_template": "Template mit der eingestellten Temperatur (für Erwärmen)"
+        },
+        "data_description": {
+          "warm_target_template": "Nur nötig, wenn der Wasserkocher auf eine eingestellte Temperatur erwärmen kann, z. B. {{ states('number.wasserkocher_zieltemperatur') }}"
+        }
+      },
+      "ventilation": {
+        "title": "Lüften (CO2)",
+        "description": "Restzeit beim Lüften, bis der CO2-Wert nah an Frischluft ist. Lernt den Grundwert des Sensors und wie schnell der Raum je nach Wind und Temperaturunterschied auslüftet.",
+        "data": {
+          "name": "Name",
+          "co2_entity": "CO2-Sensor",
+          "window_entities": "Fensterkontakte (an = offen)",
+          "indoor_temperature_entity": "Innentemperatur",
+          "weather_entity": "Wetter (Außentemperatur und Wind)",
+          "outdoor_temperature_entity": "Außentemperatur-Sensor (statt Wetter)",
+          "wind_speed_entity": "Windgeschwindigkeits-Sensor (statt Wetter)",
+          "presence_entity": "Anwesenheit im Raum",
+          "target_offset": "Fertig bei Grundwert plus",
+          "initial_baseline": "Startwert für den Grundwert draußen"
+        },
+        "data_description": {
+          "presence_entity": "Wer im Raum ist, atmet weiter CO2 aus. Bei gekipptem Fenster bleibt der Wert dann über dem Ziel; der Sensor hilft, das früher zu erkennen."
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Dieser Sensor ist schon eingerichtet."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Learned ETA",
+        "data": {
+          "status_entity": "Status-Sensor",
+          "temperature_entity": "Sensor für die Wassertemperatur",
+          "boil_states": "Statuswerte für Kochen",
+          "warm_states": "Statuswerte für Erwärmen auf eine eingestellte Temperatur",
+          "done_states": "Statuswerte für fertig",
+          "ignore_from_states": "Starts aus diesen Statuswerten ignorieren (Nachheizen beim Warmhalten)",
+          "boil_target": "Siedepunkt",
+          "warm_target_template": "Template mit der eingestellten Temperatur (für Erwärmen)",
+          "co2_entity": "CO2-Sensor",
+          "window_entities": "Fensterkontakte (an = offen)",
+          "indoor_temperature_entity": "Innentemperatur",
+          "weather_entity": "Wetter (Außentemperatur und Wind)",
+          "outdoor_temperature_entity": "Außentemperatur-Sensor (statt Wetter)",
+          "wind_speed_entity": "Windgeschwindigkeits-Sensor (statt Wetter)",
+          "presence_entity": "Anwesenheit im Raum",
+          "target_offset": "Fertig bei Grundwert plus",
+          "initial_baseline": "Startwert für den Grundwert draußen"
+        },
+        "data_description": {
+          "warm_target_template": "Nur nötig, wenn der Wasserkocher auf eine eingestellte Temperatur erwärmen kann, z. B. {{ states('number.wasserkocher_zieltemperatur') }}",
+          "presence_entity": "Wer im Raum ist, atmet weiter CO2 aus. Bei gekipptem Fenster bleibt der Wert dann über dem Ziel; der Sensor hilft, das früher zu erkennen."
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "kettle_progress": {
+        "name": "Kochfortschritt"
+      },
+      "kettle_remaining": {
+        "name": "Restzeit Kochen"
+      },
+      "kettle_phase": {
+        "name": "Kochzustand",
+        "state": {
+          "idle": "Ruhe",
+          "waiting": "Startet",
+          "running": "Läuft",
+          "finishing": "Gleich fertig",
+          "unreachable": "Ziel nicht erreichbar",
+          "done": "Fertig"
+        }
+      },
+      "ventilation_progress": {
+        "name": "Lüftungsfortschritt"
+      },
+      "ventilation_remaining": {
+        "name": "Restzeit Lüften"
+      },
+      "ventilation_phase": {
+        "name": "Lüftungszustand",
+        "state": {
+          "idle": "Ruhe",
+          "waiting": "Startet",
+          "running": "Läuft",
+          "finishing": "Gleich fertig",
+          "unreachable": "Ziel nicht erreichbar",
+          "done": "Fertig"
+        }
+      }
+    },
+    "button": {
+      "kettle_reset": {
+        "name": "Gelerntes vergessen"
+      },
+      "ventilation_reset": {
+        "name": "Gelerntes vergessen"
+      }
+    }
+  }
+}

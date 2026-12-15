@@ -1,0 +1,130 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Learned ETA",
+        "description": "What should Learned ETA follow?",
+        "menu_options": {
+          "kettle": "Kettle",
+          "ventilation": "Room airing (CO2)"
+        }
+      },
+      "kettle": {
+        "title": "Kettle",
+        "description": "Progress and remaining time of every heating run. It learns warm-up time, heating rate and how long it boils on.",
+        "data": {
+          "name": "Name",
+          "status_entity": "Status sensor",
+          "temperature_entity": "Water temperature sensor",
+          "boil_states": "Status values for boiling",
+          "warm_states": "Status values for heating to a set temperature",
+          "done_states": "Status values when done",
+          "ignore_from_states": "Ignore starts coming from these status values (re-heating while keeping warm)",
+          "boil_target": "Boiling point",
+          "warm_target_template": "Template returning the set temperature (for heating to a set temperature)"
+        },
+        "data_description": {
+          "warm_target_template": "Only needed if the kettle can heat to a set temperature, e.g. {{ states('number.kettle_target_temperature') }}"
+        }
+      },
+      "ventilation": {
+        "title": "Room airing (CO2)",
+        "description": "Remaining airing time until the CO2 level is close to fresh air. It learns the outdoor baseline of the sensor and how fast the room airs out depending on wind and temperature difference.",
+        "data": {
+          "name": "Name",
+          "co2_entity": "CO2 sensor",
+          "window_entities": "Window contacts (on = open)",
+          "indoor_temperature_entity": "Indoor temperature",
+          "weather_entity": "Weather (outdoor temperature and wind)",
+          "outdoor_temperature_entity": "Outdoor temperature sensor (instead of weather)",
+          "wind_speed_entity": "Wind speed sensor (instead of weather)",
+          "presence_entity": "Presence in the room",
+          "target_offset": "Done at baseline plus",
+          "initial_baseline": "Starting value for the outdoor baseline"
+        },
+        "data_description": {
+          "presence_entity": "Someone in the room keeps adding CO2. With a tilted window the level can stay above the target; this sensor helps to detect that earlier."
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "This sensor is already set up."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Learned ETA",
+        "data": {
+          "status_entity": "Status sensor",
+          "temperature_entity": "Water temperature sensor",
+          "boil_states": "Status values for boiling",
+          "warm_states": "Status values for heating to a set temperature",
+          "done_states": "Status values when done",
+          "ignore_from_states": "Ignore starts coming from these status values (re-heating while keeping warm)",
+          "boil_target": "Boiling point",
+          "warm_target_template": "Template returning the set temperature (for heating to a set temperature)",
+          "co2_entity": "CO2 sensor",
+          "window_entities": "Window contacts (on = open)",
+          "indoor_temperature_entity": "Indoor temperature",
+          "weather_entity": "Weather (outdoor temperature and wind)",
+          "outdoor_temperature_entity": "Outdoor temperature sensor (instead of weather)",
+          "wind_speed_entity": "Wind speed sensor (instead of weather)",
+          "presence_entity": "Presence in the room",
+          "target_offset": "Done at baseline plus",
+          "initial_baseline": "Starting value for the outdoor baseline"
+        },
+        "data_description": {
+          "warm_target_template": "Only needed if the kettle can heat to a set temperature, e.g. {{ states('number.kettle_target_temperature') }}",
+          "presence_entity": "Someone in the room keeps adding CO2. With a tilted window the level can stay above the target; this sensor helps to detect that earlier."
+        }
+      }
+    }
+  },
+  "entity": {
+    "sensor": {
+      "kettle_progress": {
+        "name": "Boiling progress"
+      },
+      "kettle_remaining": {
+        "name": "Boiling time left"
+      },
+      "kettle_phase": {
+        "name": "Boiling state",
+        "state": {
+          "idle": "Idle",
+          "waiting": "Starting",
+          "running": "Running",
+          "finishing": "Finishing",
+          "unreachable": "Target not reachable",
+          "done": "Done"
+        }
+      },
+      "ventilation_progress": {
+        "name": "Airing progress"
+      },
+      "ventilation_remaining": {
+        "name": "Airing time left"
+      },
+      "ventilation_phase": {
+        "name": "Airing state",
+        "state": {
+          "idle": "Idle",
+          "waiting": "Starting",
+          "running": "Running",
+          "finishing": "Finishing",
+          "unreachable": "Target not reachable",
+          "done": "Done"
+        }
+      }
+    },
+    "button": {
+      "kettle_reset": {
+        "name": "Forget learned values"
+      },
+      "ventilation_reset": {
+        "name": "Forget learned values"
+      }
+    }
+  }
+}

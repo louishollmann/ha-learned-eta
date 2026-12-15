@@ -1,0 +1,13 @@
+{
+  "domain": "learned_eta",
+  "name": "Learned ETA",
+  "codeowners": ["@louishollmann"],
+  "config_flow": true,
+  "dependencies": [],
+  "documentation": "https://github.com/louishollmann/ha-learned-eta",
+  "integration_type": "helper",
+  "iot_class": "calculated",
+  "issue_tracker": "https://github.com/louishollmann/ha-learned-eta/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}
