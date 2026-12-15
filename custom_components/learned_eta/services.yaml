@@ -1,0 +1,23 @@
+export_learned:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: learned_eta
+
+import_learned:
+  fields:
+    config_entry_id:
+      required: true
+      selector:
+        config_entry:
+          integration: learned_eta
+    data:
+      required: true
+      selector:
+        object:
+    include_runs:
+      default: true
+      selector:
+        boolean:

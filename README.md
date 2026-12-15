@@ -39,6 +39,15 @@ Per tracker:
 - `learned_eta_finished`: a run ended (`reason`, duration, what was learned …)
 - `learned_eta_target_reached`: airing reached its target, e.g. to send a "close the window" notification
 
+## Back up and copy learned values
+
+What a tracker has learned is stored per entry and is part of every Home Assistant backup. To keep it separately or copy it to another entry of the same kind, use two actions:
+
+- `learned_eta.export_learned` (`config_entry_id`) returns the learned values and the run history as a response. In *Developer tools → Actions* you can copy it from there.
+- `learned_eta.import_learned` (`config_entry_id`, `data`, optional `include_runs`) replaces what the entry has learned with exported data. Paste the exported response as `data` (object or JSON text). Unknown keys and invalid numbers are ignored. Not possible while a run is going on.
+
+Removing an entry deletes what it learned, so export first if you want to keep it.
+
 ## Installation (HACS)
 
 1. HACS → ⋮ → *Custom repositories* → add `https://github.com/louishollmann/ha-learned-eta` as *Integration*.

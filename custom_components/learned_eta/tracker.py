@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+import copy
 from datetime import timedelta
 import logging
+import math
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -25,7 +27,7 @@ from homeassistant.core import (
     State,
     callback,
 )
-from homeassistant.exceptions import TemplateError
+from homeassistant.exceptions import ServiceValidationError, TemplateError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import (
     async_call_later,
@@ -65,6 +67,7 @@ from .const import (
     DEFAULT_WARM_STATES,
     DOMAIN,
     EVENT_FINISHED,
+    EXPORT_FORMAT,
     KIND_KETTLE,
     MAX_STORED_RUNS,
     PHASE_DONE,
@@ -77,8 +80,8 @@ from .const import (
     WINDOW_CLOSE_DEBOUNCE_SECONDS,
 )
 from .engine.common import Estimate
-from .engine.kettle import KettleEngine
-from .engine.ventilation import VentilationEngine
+from .engine.kettle import DEFAULT_PARAMS as KETTLE_DEFAULTS, KettleEngine
+from .engine.ventilation import DEFAULT_PARAMS as VENTILATION_DEFAULTS, VentilationEngine
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -137,6 +140,72 @@ class BaseTracker:
         self.runs = []
         await self._save()
         self._push()
+
+    def export(self) -> dict[str, Any]:
+        """Everything learned, in the format async_import accepts."""
+        return {
+            "format": EXPORT_FORMAT,
+            "kind": self.kind,
+            "params": copy.deepcopy(self.params),
+            "runs": copy.deepcopy(self.runs),
+        }
+
+    async def async_import(self, data: dict[str, Any], include_runs: bool = True) -> None:
+        """Replace what was learned with exported values."""
+        if self.engine_running:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="import_while_running"
+            )
+        if data.get("kind", self.kind) != self.kind:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN,
+                translation_key="import_wrong_kind",
+                translation_placeholders={"expected": self.kind, "got": str(data.get("kind"))},
+            )
+        raw = data.get("params", data)
+        if not isinstance(raw, dict):
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="import_invalid"
+            )
+        params = self._validate_params(raw)
+        if not params:
+            raise ServiceValidationError(
+                translation_domain=DOMAIN, translation_key="import_invalid"
+            )
+        self._load_params(params)
+        runs = data.get("runs")
+        if include_runs and isinstance(runs, list):
+            self.runs = [r for r in runs if isinstance(r, dict)][-MAX_STORED_RUNS:]
+        await self._save()
+        self._push()
+
+    def _validate_params(self, raw: dict[str, Any]) -> dict[str, Any]:
+        """Keep known keys with sane numbers."""
+        out: dict[str, Any] = {}
+        for key, default in self.default_params.items():
+            if key not in raw:
+                continue
+            value = raw[key]
+            if isinstance(default, list):
+                if isinstance(value, list):
+                    out[key] = [v for v in value if isinstance(v, dict)][-MAX_STORED_RUNS:]
+                continue
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                continue
+            may_be_zero = key in ("lag_s", "tail_s", "c_wind", "occupied_rate")
+            if math.isfinite(number) and (number > 0 or (may_be_zero and number == 0)):
+                out[key] = number
+        return out
+
+    @property
+    def engine_running(self) -> bool:
+        return self.engine.run is not None
+
+    @property
+    def default_params(self) -> dict[str, Any]:
+        raise NotImplementedError
 
     def _load_params(self, params: dict[str, Any], reset: bool = False) -> None:
         raise NotImplementedError
@@ -227,6 +296,10 @@ class KettleTracker(BaseTracker):
     @property
     def params(self) -> dict[str, Any]:
         return self.engine.params
+
+    @property
+    def default_params(self) -> dict[str, Any]:
+        return KETTLE_DEFAULTS
 
     def _load_params(self, params: dict[str, Any], reset: bool = False) -> None:
         self.engine = KettleEngine(params)
@@ -361,6 +434,10 @@ class VentilationTracker(BaseTracker):
     @property
     def params(self) -> dict[str, Any]:
         return self.engine.params
+
+    @property
+    def default_params(self) -> dict[str, Any]:
+        return VENTILATION_DEFAULTS
 
     def _load_params(self, params: dict[str, Any], reset: bool = False) -> None:
         base = {"baseline": self.initial_baseline}

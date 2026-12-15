@@ -126,5 +126,49 @@
         "name": "Gelerntes vergessen"
       }
     }
+  },
+  "services": {
+    "export_learned": {
+      "name": "Gelerntes exportieren",
+      "description": "Gibt alles zurück, was dieser Eintrag gelernt hat, zum Aufheben oder zum Übertragen auf einen anderen Eintrag derselben Art.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Eintrag",
+          "description": "Der Learned-ETA-Eintrag."
+        }
+      }
+    },
+    "import_learned": {
+      "name": "Gelerntes importieren",
+      "description": "Ersetzt das Gelernte dieses Eintrags durch exportierte Werte. Nicht möglich, während ein Lauf läuft.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Eintrag",
+          "description": "Der Learned-ETA-Eintrag."
+        },
+        "data": {
+          "name": "Daten",
+          "description": "Die Antwort von „Gelerntes exportieren“ (als Objekt oder JSON-Text)."
+        },
+        "include_runs": {
+          "name": "Laufverlauf übernehmen",
+          "description": "Auch die Liste der bisherigen Läufe übernehmen."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "entry_not_loaded": {
+      "message": "Dieser Learned-ETA-Eintrag ist nicht geladen."
+    },
+    "import_while_running": {
+      "message": "Gerade läuft ein Vorgang. Nach dem Ende erneut importieren."
+    },
+    "import_wrong_kind": {
+      "message": "Diese Werte sind für einen Eintrag vom Typ {got}, dieser ist vom Typ {expected}."
+    },
+    "import_invalid": {
+      "message": "Die Daten enthalten keine verwendbaren gelernten Werte."
+    }
   }
 }

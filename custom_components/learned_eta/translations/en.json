@@ -126,5 +126,49 @@
         "name": "Forget learned values"
       }
     }
+  },
+  "services": {
+    "export_learned": {
+      "name": "Export learned values",
+      "description": "Returns everything this tracker has learned, to keep it or to copy it to another tracker of the same kind.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Tracker",
+          "description": "The Learned ETA entry."
+        }
+      }
+    },
+    "import_learned": {
+      "name": "Import learned values",
+      "description": "Replaces what this tracker has learned with exported values. Not possible while a run is going on.",
+      "fields": {
+        "config_entry_id": {
+          "name": "Tracker",
+          "description": "The Learned ETA entry."
+        },
+        "data": {
+          "name": "Data",
+          "description": "The response of “Export learned values” (as object or JSON text)."
+        },
+        "include_runs": {
+          "name": "Include run history",
+          "description": "Also take over the list of past runs."
+        }
+      }
+    }
+  },
+  "exceptions": {
+    "entry_not_loaded": {
+      "message": "This Learned ETA entry is not loaded."
+    },
+    "import_while_running": {
+      "message": "A run is going on right now. Import again when it has finished."
+    },
+    "import_wrong_kind": {
+      "message": "These values are for a {got} tracker, this is a {expected} tracker."
+    },
+    "import_invalid": {
+      "message": "The data contains no usable learned values."
+    }
   }
 }

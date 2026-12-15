@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from datetime import timedelta
+import json
 
 from freezegun.api import FrozenDateTimeFactory
+import pytest
 
 from homeassistant import config_entries
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -209,3 +212,98 @@ async def test_ventilation_unavailable_window_pauses(hass: HomeAssistant) -> Non
     hass.states.async_set("binary_sensor.window", "off")
     await hass.async_block_till_done()
     assert hass.states.get(phase_id).state == "idle"
+
+
+async def _setup(hass: HomeAssistant, kind: str, options: dict) -> MockConfigEntry:
+    entry = MockConfigEntry(domain=DOMAIN, title=kind, data={"kind": kind}, options=options)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def test_export_and_import(hass: HomeAssistant) -> None:
+    hass.states.async_set("sensor.kettle_status", "idle")
+    hass.states.async_set("sensor.kettle_temperature", "20")
+    hass.states.async_set("sensor.kettle2_status", "idle")
+    hass.states.async_set("sensor.co2", "700")
+    hass.states.async_set("binary_sensor.window", "off")
+    first = await _setup(hass, "kettle", KETTLE_OPTIONS)
+    second = await _setup(
+        hass, "kettle", {**KETTLE_OPTIONS, "status_entity": "sensor.kettle2_status"}
+    )
+    room = await _setup(
+        hass,
+        "ventilation",
+        {
+            "co2_entity": "sensor.co2",
+            "window_entities": ["binary_sensor.window"],
+            "target_offset": 50,
+            "initial_baseline": 420,
+        },
+    )
+    first.runtime_data.engine.params.update(rate=0.5, lag_s=20.0)
+    first.runtime_data.runs = [{"duration_s": 180}]
+
+    exported = await hass.services.async_call(
+        DOMAIN,
+        "export_learned",
+        {"config_entry_id": first.entry_id},
+        blocking=True,
+        return_response=True,
+    )
+    assert exported["kind"] == "kettle"
+    assert exported["params"]["rate"] == 0.5
+
+    await hass.services.async_call(
+        DOMAIN,
+        "import_learned",
+        {"config_entry_id": second.entry_id, "data": json.dumps(exported)},
+        blocking=True,
+    )
+    assert second.runtime_data.params["rate"] == 0.5
+    assert second.runtime_data.params["lag_s"] == 20.0
+    assert second.runtime_data.runs == [{"duration_s": 180}]
+    stored = second.runtime_data.store
+    assert (await stored.async_load())["params"]["rate"] == 0.5
+
+    # junk values are dropped, known ones kept
+    await hass.services.async_call(
+        DOMAIN,
+        "import_learned",
+        {
+            "config_entry_id": second.entry_id,
+            "include_runs": False,
+            "data": {"params": {"rate": -1, "tail_s": 12, "bogus": 3}},
+        },
+        blocking=True,
+    )
+    assert second.runtime_data.params["tail_s"] == 12
+    assert second.runtime_data.params["rate"] == 1.0  # default, -1 rejected
+    assert second.runtime_data.runs == [{"duration_s": 180}]
+
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            DOMAIN,
+            "import_learned",
+            {"config_entry_id": room.entry_id, "data": exported},
+            blocking=True,
+        )
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            DOMAIN,
+            "import_learned",
+            {"config_entry_id": second.entry_id, "data": "not json"},
+            blocking=True,
+        )
+
+    # not while a run is going on
+    hass.states.async_set("sensor.kettle2_status", "heating")
+    await hass.async_block_till_done()
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(
+            DOMAIN,
+            "import_learned",
+            {"config_entry_id": second.entry_id, "data": exported},
+            blocking=True,
+        )
