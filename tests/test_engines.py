@@ -107,3 +107,28 @@ def test_presence_raises_expected_equilibrium() -> None:
                     t_empty = t_empty or t
     assert t_busy is not None and t_empty is not None
     assert t_busy <= t_empty
+
+
+def test_presence_does_not_report_unreachable_while_still_falling() -> None:
+    """Living room with someone inside, window wide open: level falls steadily."""
+    co2 = [
+        (12.2, 874),
+        (41.8, 866),
+        (71.5, 836),
+        (101.3, 795),
+        (131.0, 768),
+        (160.6, 748),
+        (190.4, 722),
+        (220.1, 701),
+        (249.9, 686),
+        (279.6, 674),
+    ]
+    engine = VentilationEngine({"baseline": 395.0})
+    engine.start(0, 873, 22.7, 7.7, 13.7 / 3.6, occupied=True)
+    pending = list(co2)
+    for t in range(1, 281):
+        while pending and pending[0][0] <= t:
+            engine.on_co2(*pending.pop(0))
+        estimate = engine.tick(t)
+        assert estimate.phase != "unreachable", t
+    assert estimate.remaining is not None

@@ -30,14 +30,16 @@ DEFAULT_PARAMS: dict[str, Any] = {
     "lag_s": 60.0,  # window open -> level starts to fall
     "k": 0.04,  # 1/min per sqrt(K)
     "c_wind": 1.0,  # K per (m/s)^2
-    "occupied_rate": 10.0,  # ppm/min a present person adds (equilibrium = B + rate/lambda)
+    "occupied_rate": 3.0,  # ppm/min people add while airing (equilibrium = B + rate/lambda)
     "runs": [],  # [{"lam": 1/min, "dT": K, "wind": m/s}]
 }
 
 DECAY_START_DROP = 15.0  # ppm below the segment start = decay has started
 CAUTION = 0.9  # assume slightly slower air change until measured
 FULL_TRUST_SAMPLES = 5  # decay samples until the fit counts fully
-MIN_SAMPLES_UNREACHABLE = 6
+MIN_SAMPLES_UNREACHABLE = 8
+FLAT_WINDOW_S = 150.0  # the level counts as flat if it fell less than ...
+FLAT_SHARE = 0.12  # ... this share of the distance to the target in that time
 UNREACHABLE_MARGIN = 15.0  # ppm the equilibrium must sit above the target
 MAX_REASONABLE_REST_S = 2 * 3600
 EQUILIBRIUM_PRIOR_WEIGHT = 0.3  # pseudo-observations pulling E to the baseline
@@ -409,9 +411,7 @@ class VentilationEngine:
         occupied_rate = self.params["occupied_rate"] if seg.occupied else 0.0
         self.details = {"prior_lambda_per_min": round(run.prior_lam, 4)}
         if fit is None:
-            expected = baseline + occupied_rate / prior
-            if expected >= target + UNREACHABLE_MARGIN and seg.decay_index is not None:
-                return None, PHASE_UNREACHABLE
+            expected = min(baseline + occupied_rate / prior, target - 20.0)
             lag = 0.0
             if len(run.segments) == 1:
                 lag = max(self.params["lag_s"] - (now - run.started), 15.0)
@@ -426,17 +426,29 @@ class VentilationEngine:
             equilibrium=round(fit.equilibrium),
             fit_rmse=round(fit.rmse, 1),
         )
-        if fit.n >= MIN_SAMPLES_UNREACHABLE and fit.equilibrium >= target + UNREACHABLE_MARGIN:
+        # "not reachable" needs both: the fit levels off above the target and
+        # the measured level has really stopped falling
+        flat = fit.n >= MIN_SAMPLES_UNREACHABLE and self._flat(seg, current - target)
+        if flat and fit.equilibrium >= target + UNREACHABLE_MARGIN:
             return None, PHASE_UNREACHABLE
         if equilibrium >= target - 5.0:
-            if fit.n >= MIN_SAMPLES_UNREACHABLE:
+            if flat:
                 return None, PHASE_UNREACHABLE
-            equilibrium = target - 5.0
+            equilibrium = target - 20.0
         last_t, last_c = seg.samples[-1]
         model_now = equilibrium + (last_c - equilibrium) * math.exp(-lam * (now - last_t) / 60.0)
         if model_now <= target:
             return 1.0, PHASE_RUNNING
         rest = 60.0 * math.log((model_now - equilibrium) / (target - equilibrium)) / lam
-        if rest > MAX_REASONABLE_REST_S and fit.n >= MIN_SAMPLES_UNREACHABLE:
+        if rest > MAX_REASONABLE_REST_S and flat:
             return None, PHASE_UNREACHABLE
         return rest, PHASE_RUNNING
+
+    @staticmethod
+    def _flat(seg: Segment, distance: float) -> bool:
+        """The level fell by less than a small share of what is left."""
+        last_t, last_c = seg.samples[-1]
+        older = [c for t, c in seg.samples if t <= last_t - FLAT_WINDOW_S]
+        if not older:
+            return False
+        return older[-1] - last_c < max(FLAT_SHARE * distance, 10.0)
