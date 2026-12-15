@@ -307,3 +307,27 @@ async def test_export_and_import(hass: HomeAssistant) -> None:
             {"config_entry_id": second.entry_id, "data": exported},
             blocking=True,
         )
+
+
+async def test_kettle_starts_when_temperature_arrives_late(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    """Put back on the base: status says heating before the temperature is back."""
+    hass.states.async_set("sensor.kettle_status", "unavailable")
+    hass.states.async_set("sensor.kettle_temperature", "unavailable")
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Kettle", data={"kind": "kettle"}, options=KETTLE_OPTIONS
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    phase_id = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_phase")
+
+    hass.states.async_set("sensor.kettle_status", "heating")
+    await hass.async_block_till_done()
+    hass.states.async_set("sensor.kettle_temperature", "24")
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=2))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get(phase_id).state in ("waiting", "running")

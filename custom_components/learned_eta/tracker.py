@@ -292,6 +292,9 @@ class KettleTracker(BaseTracker):
         self.warm_template = Template(template, hass) if template else None
         self._unavailable_since: float | None = None
         self._last_summary: dict[str, Any] | None = None
+        # heating began while the temperature was still unavailable (kettle
+        # just put back on its base): start with the first reading
+        self._pending_start: tuple[float, bool, float | None] | None = None
 
     @property
     def params(self) -> dict[str, Any]:
@@ -339,6 +342,8 @@ class KettleTracker(BaseTracker):
         old_state = old.state if old else None
         running = self.engine.run is not None
 
+        if state not in self.boil_states and state not in self.warm_states:
+            self._pending_start = None
         if state in BAD_STATES:
             # lifted from the base or radio gap: wait a little before giving up
             if running and self._unavailable_since is None:
@@ -357,17 +362,15 @@ class KettleTracker(BaseTracker):
                 return
             if old_state in self.ignore_from:
                 return  # re-heating while keeping warm
-            temp = _float(self.hass.states.get(self.temperature_entity))
-            if temp is None:
-                return
             boiling = state in self.boil_states
             warm_target = None if boiling else self._warm_target()
             if not boiling and warm_target is None:
                 return
-            self.engine.start(now, temp, boiling, self.boil_target, warm_target)
-            self.estimate = self.engine.last_estimate
-            self._start_ticking()
-            self._push()
+            temp = _float(self.hass.states.get(self.temperature_entity))
+            if temp is None:
+                self._pending_start = (now, boiling, warm_target)
+                return
+            self._start(now, temp, boiling, warm_target)
             return
 
         if running:
@@ -378,9 +381,21 @@ class KettleTracker(BaseTracker):
     def _on_temperature(self, event: Event[EventStateChangedData]) -> None:
         new = event.data["new_state"]
         value = _float(new)
-        if value is None or self.engine.run is None or new is None:
+        if value is None or new is None:
+            return
+        if self.engine.run is None:
+            if self._pending_start is not None:
+                started, boiling, warm_target = self._pending_start
+                self._start(started, value, boiling, warm_target)
             return
         self.engine.on_temperature(_ts(new), value)
+
+    def _start(self, now: float, temp: float, boiling: bool, warm_target: float | None) -> None:
+        self._pending_start = None
+        self.engine.start(now, temp, boiling, self.boil_target, warm_target)
+        self.estimate = self.engine.last_estimate
+        self._start_ticking()
+        self._push()
 
     def _tick(self, now: float) -> None:
         if self.engine.run is None:
