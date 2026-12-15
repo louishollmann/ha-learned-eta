@@ -41,6 +41,12 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import SpeedConverter, TemperatureConverter
 
 from .const import (
+    CONF_WLED_BRIGHTNESS,
+    CONF_WLED_COLOR,
+    CONF_WLED_ENTITY,
+    DEFAULT_WLED_BRIGHTNESS,
+    DEFAULT_WLED_COLOR,
+    WLED_DONE_SECONDS,
     CONF_BOIL_STATES,
     CONF_BOIL_TARGET,
     CONF_CO2_ENTITY,
@@ -82,6 +88,7 @@ from .const import (
 from .engine.common import Estimate
 from .engine.kettle import DEFAULT_PARAMS as KETTLE_DEFAULTS, KettleEngine
 from .engine.ventilation import DEFAULT_PARAMS as VENTILATION_DEFAULTS, VentilationEngine
+from .wled import WledDisplay, async_get_display
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -111,6 +118,7 @@ class BaseTracker:
         self.hass = hass
         self.entry = entry
         self.options: dict[str, Any] = dict(entry.options)
+        self.display: WledDisplay | None = None
         self.store: Store[dict[str, Any]] = Store(
             hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}"
         )
@@ -128,12 +136,16 @@ class BaseTracker:
         self._load_params(data.get("params") or {})
         self._subscribe()
         self._initial_check()
+        if wled_entity := self.options.get(CONF_WLED_ENTITY):
+            self.display = async_get_display(self.hass, wled_entity)
 
     async def async_unload(self) -> None:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
         self._stop_ticking()
+        if self.display is not None:
+            self.display.remove(self.entry.entry_id)
 
     async def async_reset(self) -> None:
         self._load_params({}, reset=True)
@@ -251,6 +263,14 @@ class BaseTracker:
 
     def _push(self) -> None:
         async_dispatcher_send(self.hass, self.signal)
+        if self.display is not None:
+            self.display.update(
+                self.entry.entry_id,
+                self.estimate if self.available else Estimate(0.0, None, PHASE_IDLE),
+                self.options.get(CONF_WLED_COLOR) or DEFAULT_WLED_COLOR[self.kind],
+                float(self.options.get(CONF_WLED_BRIGHTNESS, DEFAULT_WLED_BRIGHTNESS)) / 100.0,
+                WLED_DONE_SECONDS[self.kind],
+            )
 
     async def _save(self) -> None:
         await self.store.async_save({"params": self.params, "runs": self.runs})

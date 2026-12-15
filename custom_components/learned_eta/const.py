@@ -38,6 +38,14 @@ CONF_INITIAL_BASELINE = "initial_baseline"
 DEFAULT_TARGET_OFFSET = 50.0
 DEFAULT_INITIAL_BASELINE = 420.0
 
+# Progress bar on a WLED strip (both kinds)
+CONF_WLED_ENTITY = "wled_entity"
+CONF_WLED_COLOR = "wled_color"
+CONF_WLED_BRIGHTNESS = "wled_brightness"
+DEFAULT_WLED_COLOR = {"kettle": [255, 30, 0], "ventilation": [0, 190, 255]}
+DEFAULT_WLED_BRIGHTNESS = 100
+WLED_DONE_SECONDS = {"kettle": 60.0, "ventilation": 600.0}
+
 # Runtime
 TICK_SECONDS = 1.0
 UNAVAILABLE_GRACE_SECONDS = 15.0

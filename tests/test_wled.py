@@ -1,0 +1,108 @@
+"""Progress bar on a WLED strip."""
+
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import patch
+
+from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+from custom_components.learned_eta.const import DOMAIN
+from custom_components.learned_eta.engine.common import Estimate
+from custom_components.learned_eta.wled import (
+    BAR_LEVEL,
+    GAMMA,
+    Source,
+    WledDisplay,
+    render,
+    target_percent,
+)
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
+
+COLOR = (0, 190, 255)
+
+
+def levels(frame: bytes) -> list[float]:
+    """Brightness of each LED, from its blue channel."""
+    return [frame[i + 2] / 255 for i in range(0, len(frame), 3)]
+
+
+def test_bar_has_a_fading_front_led() -> None:
+    lv = levels(render(10, 45.0, COLOR, 1.0, None))
+    bar = BAR_LEVEL**GAMMA
+    assert all(abs(v - bar) < 0.01 for v in lv[:4])
+    assert 0 < lv[4] < bar  # half lit
+    assert lv[5:] == [0.0] * 5
+
+
+def test_pulse_is_brighter_and_fades_out_at_the_front() -> None:
+    plain = levels(render(20, 100.0 * 12 / 20, COLOR, 1.0, None))
+    middle = levels(render(20, 100.0 * 12 / 20, COLOR, 1.0, 5.0))
+    front = levels(render(20, 100.0 * 12 / 20, COLOR, 1.0, 11.5))
+    assert middle[5] > plain[5] + 0.3
+    assert middle[15] == 0.0  # never beyond the bar
+    assert abs(front[11] - plain[11]) < 0.1  # nearly faded out at the front
+
+
+def test_bar_moves_towards_the_estimated_end() -> None:
+    src = Source(COLOR, 1.0, Estimate(40.0, 600.0, "running"), updated=0.0)
+    assert target_percent(src, 0.0) == 40.0
+    assert abs(target_percent(src, 30.0) - 43.0) < 0.01  # 60 % in 600 s -> 3 % in 30 s
+    assert target_percent(src, 300.0) == 43.0  # never more than 3 % ahead
+    src.estimate = Estimate(40.0, None, "unreachable")
+    assert target_percent(src, 30.0) == 40.0
+    src.estimate = Estimate(97.0, 0.0, "done")
+    assert target_percent(src, 0.0) == 100.0
+
+
+async def test_entry_drives_the_strip(hass: HomeAssistant) -> None:
+    wled_entry = MockConfigEntry(domain="wled", data={"host": "10.0.0.5"})
+    wled_entry.add_to_hass(hass)
+    er.async_get(hass).async_get_or_create(
+        "light", "wled", "strip", config_entry=wled_entry, suggested_object_id="strip"
+    )
+    hass.states.async_set("sensor.kettle_status", "idle")
+    hass.states.async_set("sensor.kettle_temperature", "23")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Kettle",
+        data={"kind": "kettle"},
+        options={
+            "status_entity": "sensor.kettle_status",
+            "temperature_entity": "sensor.kettle_temperature",
+            "wled_entity": "light.strip",
+        },
+    )
+    entry.add_to_hass(hass)
+
+    frames: list[bytes] = []
+
+    async def fake_setup(self: WledDisplay) -> bool:
+        self._count = 10
+        return True
+
+    with (
+        patch.object(WledDisplay, "_setup", fake_setup),
+        patch.object(WledDisplay, "_send", lambda self, rgb: frames.append(rgb)),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        display = entry.runtime_data.display
+        assert display is not None and display.host == "10.0.0.5"
+        assert frames == []
+
+        hass.states.async_set("sensor.kettle_status", "heating")
+        await hass.async_block_till_done()
+        await asyncio.sleep(0.2)
+        assert frames and len(frames[-1]) == 30
+        assert all(f[1] <= f[0] for f in frames)  # the kettle default colour is red
+
+        hass.states.async_set("sensor.kettle_status", "unavailable")
+        hass.states.async_set("sensor.kettle_status", "idle")
+        await hass.async_block_till_done()
+        await asyncio.sleep(0.2)
+        count = len(frames)
+        await asyncio.sleep(0.2)
+        assert len(frames) == count  # stopped sending, WLED falls back by itself
+        await hass.config_entries.async_unload(entry.entry_id)

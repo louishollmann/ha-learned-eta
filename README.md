@@ -39,6 +39,20 @@ Per tracker:
 - `learned_eta_finished`: a run ended (`reason`, duration, what was learned …)
 - `learned_eta_target_reached`: airing reached its target, e.g. to send a "close the window" notification
 
+## Progress bar on a WLED strip
+
+Every entry can show its progress on a WLED strip (option "WLED strip for a progress bar").
+The integration sends the frames itself over WLED's realtime protocol (UDP, "Receive UDP
+realtime" must be on in WLED's sync settings, which is the default). Nothing on the WLED
+is changed: about two seconds after the last frame the strip shows again whatever it
+showed before, so no scene or snapshot is needed.
+
+- The bar grows evenly towards the estimated end; the LED at the front fades in.
+- Every 7 seconds a brighter pulse runs from the start to the front of the bar and fades out there.
+- Colours: your colour while running, orange when the target is not reachable, green when done
+  (green stays for up to 1 minute for a kettle and 10 minutes for a room).
+- Several entries on the same strip: the slowest one is shown.
+
 ## Back up and copy learned values
 
 What a tracker has learned is stored per entry and is part of every Home Assistant backup. To keep it separately or copy it to another entry of the same kind, use two actions:

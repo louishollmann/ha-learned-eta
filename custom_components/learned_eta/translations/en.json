@@ -21,10 +21,14 @@
           "done_states": "Status values when done",
           "ignore_from_states": "Ignore starts coming from these status values (re-heating while keeping warm)",
           "boil_target": "Boiling point",
-          "warm_target_template": "Template returning the set temperature (for heating to a set temperature)"
+          "warm_target_template": "Template returning the set temperature (for heating to a set temperature)",
+          "wled_entity": "WLED strip for a progress bar (optional)",
+          "wled_color": "Bar colour while running",
+          "wled_brightness": "Bar brightness"
         },
         "data_description": {
-          "warm_target_template": "Only needed if the kettle can heat to a set temperature, e.g. {{ states('number.kettle_target_temperature') }}"
+          "warm_target_template": "Only needed if the kettle can heat to a set temperature, e.g. {{ states('number.kettle_target_temperature') }}",
+          "wled_entity": "Shows the progress as a bar while a run is going. The strip returns to what it showed before by itself. Orange: target not reachable, green: done."
         }
       },
       "ventilation": {
@@ -40,10 +44,14 @@
           "wind_speed_entity": "Wind speed sensor (instead of weather)",
           "presence_entity": "Presence in the room",
           "target_offset": "Done at baseline plus",
-          "initial_baseline": "Starting value for the outdoor baseline"
+          "initial_baseline": "Starting value for the outdoor baseline",
+          "wled_entity": "WLED strip for a progress bar (optional)",
+          "wled_color": "Bar colour while running",
+          "wled_brightness": "Bar brightness"
         },
         "data_description": {
-          "presence_entity": "Someone in the room keeps adding CO2. With a tilted window the level can stay above the target; this sensor helps to detect that earlier."
+          "presence_entity": "Someone in the room keeps adding CO2. With a tilted window the level can stay above the target; this sensor helps to detect that earlier.",
+          "wled_entity": "Shows the progress as a bar while a run is going. The strip returns to what it showed before by itself. Orange: target not reachable, green: done."
         }
       }
     },
@@ -72,11 +80,15 @@
           "wind_speed_entity": "Wind speed sensor (instead of weather)",
           "presence_entity": "Presence in the room",
           "target_offset": "Done at baseline plus",
-          "initial_baseline": "Starting value for the outdoor baseline"
+          "initial_baseline": "Starting value for the outdoor baseline",
+          "wled_entity": "WLED strip for a progress bar (optional)",
+          "wled_color": "Bar colour while running",
+          "wled_brightness": "Bar brightness"
         },
         "data_description": {
           "warm_target_template": "Only needed if the kettle can heat to a set temperature, e.g. {{ states('number.kettle_target_temperature') }}",
-          "presence_entity": "Someone in the room keeps adding CO2. With a tilted window the level can stay above the target; this sensor helps to detect that earlier."
+          "presence_entity": "Someone in the room keeps adding CO2. With a tilted window the level can stay above the target; this sensor helps to detect that earlier.",
+          "wled_entity": "Shows the progress as a bar while a run is going. The strip returns to what it showed before by itself. Orange: target not reachable, green: done."
         }
       }
     }

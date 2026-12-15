@@ -17,6 +17,11 @@ from homeassistant.core import callback
 from homeassistant.helpers import selector
 
 from .const import (
+    CONF_WLED_BRIGHTNESS,
+    CONF_WLED_COLOR,
+    CONF_WLED_ENTITY,
+    DEFAULT_WLED_BRIGHTNESS,
+    DEFAULT_WLED_COLOR,
     CONF_BOIL_STATES,
     CONF_BOIL_TARGET,
     CONF_CO2_ENTITY,
@@ -96,6 +101,7 @@ def kettle_schema(d: dict[str, Any]) -> vol.Schema:
                 )
             ),
             _opt(CONF_WARM_TARGET_TEMPLATE, d): selector.TemplateSelector(),
+            **wled_fields(KIND_KETTLE, d),
         }
     )
 
@@ -152,8 +158,33 @@ def ventilation_schema(d: dict[str, Any]) -> vol.Schema:
                     mode=selector.NumberSelectorMode.BOX,
                 )
             ),
+            **wled_fields(KIND_VENTILATION, d),
         }
     )
+
+
+def wled_fields(kind: str, d: dict[str, Any]) -> dict[Any, Any]:
+    """Optional progress bar on a WLED strip."""
+    return {
+        _opt(CONF_WLED_ENTITY, d): selector.EntitySelector(
+            selector.EntitySelectorConfig(domain="light", integration="wled")
+        ),
+        vol.Optional(
+            CONF_WLED_COLOR, default=d.get(CONF_WLED_COLOR, DEFAULT_WLED_COLOR[kind])
+        ): selector.ColorRGBSelector(),
+        vol.Optional(
+            CONF_WLED_BRIGHTNESS,
+            default=d.get(CONF_WLED_BRIGHTNESS, DEFAULT_WLED_BRIGHTNESS),
+        ): selector.NumberSelector(
+            selector.NumberSelectorConfig(
+                min=5,
+                max=100,
+                step=5,
+                unit_of_measurement="%",
+                mode=selector.NumberSelectorMode.SLIDER,
+            )
+        ),
+    }
 
 
 def _clean(data: dict[str, Any]) -> dict[str, Any]:
