@@ -47,8 +47,10 @@ realtime" must be on in WLED's sync settings, which is the default). Nothing on 
 is changed: about two seconds after the last frame the strip shows again whatever it
 showed before, so no scene or snapshot is needed.
 
-- The bar grows evenly towards the estimated end; the LED at the front fades in.
-- Every 7 seconds a brighter pulse runs from the start to the front of the bar and fades out there.
+- The bar grows evenly towards the estimated end: each new LED fades in within 1.5 seconds,
+  then the bar waits until the estimate reaches the next one.
+- A brighter pulse runs from the start to the front of the bar and fades out there. It comes
+  every 7 seconds when the bar moves fast and up to every 20 seconds when it moves slowly.
 - Colours: your colour while running, orange when the target is not reachable, green when done
   (green stays for up to 1 minute for a kettle and 10 minutes for a room).
 - Several entries on the same strip: the slowest one is shown.

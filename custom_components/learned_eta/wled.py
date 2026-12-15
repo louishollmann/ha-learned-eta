@@ -43,9 +43,12 @@ FRAME_TIMEOUT_S = 2  # WLED goes back to its own state this long after the last 
 FRAME_INTERVAL_S = 0.05
 DEFAULT_UDP_PORT = 21324
 
-BAR_LEVEL = 0.65  # perceived brightness of the bar, the pulse goes up to 1
+BAR_LEVEL = 0.65  # perceived brightness of the bar
+PULSE_LEVEL = 0.88  # perceived brightness at the peak of the pulse
 GAMMA = 2.2  # WLED does not gamma-correct realtime data by default
-PULSE_EVERY_S = 7.0
+LED_FADE_S = 1.5  # a new LED at the front fades in this fast, then waits for the next
+PULSE_EVERY_MIN_S = 7.0  # pulse interval: twice the time per LED, within these limits
+PULSE_EVERY_MAX_S = 20.0
 PULSE_SPEED = 15.0  # LEDs per second
 PULSE_WIDTH = 1.6  # LEDs
 PULSE_FADE_LEDS = 4.0  # the pulse fades out over this many LEDs before the front
@@ -82,6 +85,15 @@ def target_percent(source: Source, now: float) -> float:
     return min(progress + min(ahead, MAX_LEAD), 99.9)
 
 
+def pulse_interval(estimate: Estimate, count: int) -> float:
+    """Pulse more often when the bar moves fast, less often when it is slow."""
+    left = (100.0 - estimate.progress) / 100.0 * count
+    if not estimate.remaining or left <= 0:
+        return PULSE_EVERY_MIN_S
+    per_led = estimate.remaining / max(left, 0.5)
+    return min(max(2.0 * per_led, PULSE_EVERY_MIN_S), PULSE_EVERY_MAX_S)
+
+
 def render(
     count: int,
     percent: float,
@@ -104,7 +116,7 @@ def render(
         if pulse_pos is not None and level > 0:
             fade = min(max((lit - pulse_pos) / PULSE_FADE_LEDS, 0.0), 1.0)
             amp = math.exp(-(((i - pulse_pos) / PULSE_WIDTH) ** 2)) * fade
-            level = min(level + (1.0 - BAR_LEVEL) * amp * min(level / BAR_LEVEL, 1.0), 1.0)
+            level += (PULSE_LEVEL - BAR_LEVEL) * amp * min(level / BAR_LEVEL, 1.0)
         value = (level**GAMMA) * brightness
         out += bytes(min(round(c * value), 255) for c in color)
     return bytes(out)
@@ -125,6 +137,8 @@ class WledDisplay:
         self._shown_at = 0.0
         self._pulse_start: float | None = None
         self._next_pulse = 0.0
+        self._full = 0  # LEDs fully on
+        self._fade_start: float | None = None  # the next LED is fading in since
 
     @callback
     def update(
@@ -184,6 +198,8 @@ class WledDisplay:
                 return
             self._shown = 0.0
             self._shown_at = time.monotonic()
+            self._full = 0
+            self._fade_start = None
             self._next_pulse = self._shown_at + 2.0
             while True:
                 now = time.monotonic()
@@ -217,8 +233,8 @@ class WledDisplay:
             self._shown = target
 
         count = self._count or 0
+        lit = self._front_led(count, now)
         pulse_pos = None
-        lit = self._shown / 100.0 * count
         if source.estimate.phase in PULSE_PHASES and lit >= 3:
             if self._pulse_start is None and now >= self._next_pulse:
                 self._pulse_start = now
@@ -226,12 +242,37 @@ class WledDisplay:
                 pos = (now - self._pulse_start) * PULSE_SPEED - 2 * PULSE_WIDTH
                 if pos > lit + PULSE_WIDTH:
                     self._pulse_start = None
-                    self._next_pulse = now + PULSE_EVERY_S
+                    self._next_pulse = now + pulse_interval(source.estimate, count)
                 else:
                     pulse_pos = pos
         else:
             self._pulse_start = None
-        return render(count, self._shown, color, source.brightness, pulse_pos)
+        return render(
+            count, 100.0 * lit / count if count else 0.0, color, source.brightness, pulse_pos
+        )
+
+    def _front_led(self, count: int, now: float) -> float:
+        """LEDs lit: whole LEDs plus the one fading in at the front.
+
+        The bar does not creep: each new LED fades in within LED_FADE_S, then
+        it waits until the estimate has reached the next one.
+        """
+        wanted = min(int(self._shown / 100.0 * count + 1e-6), count)
+        if wanted < self._full - 1:
+            self._full, self._fade_start = wanted, None  # a new run starts lower
+        if self._full >= wanted or self._full >= count:
+            self._fade_start = None
+            return float(self._full)
+        if self._fade_start is None:
+            self._fade_start = now
+        behind = wanted - self._full
+        fade_s = LED_FADE_S if behind <= 1 else max(LED_FADE_S / behind, 0.2)
+        step = (now - self._fade_start) / fade_s
+        if step >= 1.0:
+            self._full += 1
+            self._fade_start = None
+            return float(self._full)
+        return self._full + step * step * (3 - 2 * step)  # smoothstep
 
     def _send(self, rgb: bytes) -> None:
         if self._transport is not None:

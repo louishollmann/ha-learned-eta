@@ -13,7 +13,11 @@ from custom_components.learned_eta.wled import (
     BAR_LEVEL,
     GAMMA,
     Source,
+    LED_FADE_S,
+    PULSE_EVERY_MAX_S,
+    PULSE_EVERY_MIN_S,
     WledDisplay,
+    pulse_interval,
     render,
     target_percent,
 )
@@ -54,6 +58,34 @@ def test_bar_moves_towards_the_estimated_end() -> None:
     assert target_percent(src, 30.0) == 40.0
     src.estimate = Estimate(97.0, 0.0, "done")
     assert target_percent(src, 0.0) == 100.0
+
+
+def test_pulse_interval_follows_the_speed() -> None:
+    fast = Estimate(50.0, 40.0, "running")  # 47 LEDs in 40 s
+    slow = Estimate(50.0, 900.0, "running")  # 47 LEDs in 15 min
+    medium = Estimate(50.0, 230.0, "running")  # about 4.9 s per LED
+    assert pulse_interval(fast, 94) == PULSE_EVERY_MIN_S
+    assert pulse_interval(slow, 94) == PULSE_EVERY_MAX_S
+    assert PULSE_EVERY_MIN_S < pulse_interval(medium, 94) < PULSE_EVERY_MAX_S
+
+
+def test_front_led_fades_in_quickly_then_waits(hass: HomeAssistant) -> None:
+    display = WledDisplay(hass, "10.0.0.5")
+    display._shown = 10.5  # 10.5 % of 20 LEDs = 2.1 LEDs
+    assert display._front_led(20, 0.0) == 0.0
+    # catching up from 0 to 2 LEDs goes faster than one fade per LED
+    t, values = 0.0, []
+    while t < 3 * LED_FADE_S:
+        t += 0.05
+        values.append(display._front_led(20, t))
+    assert values[-1] == 2.0
+    assert all(b >= a for a, b in zip(values, values[1:]))
+    # the next LED waits until the estimate gets there, then fades in within LED_FADE_S
+    display._shown = 15.0  # 3 LEDs
+    assert display._front_led(20, 10.0) == 2.0
+    mid = display._front_led(20, 10.0 + LED_FADE_S / 2)
+    assert 2.4 < mid < 2.6
+    assert display._front_led(20, 10.0 + LED_FADE_S + 0.01) == 3.0
 
 
 async def test_entry_drives_the_strip(hass: HomeAssistant) -> None:
