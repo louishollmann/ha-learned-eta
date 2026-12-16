@@ -19,11 +19,13 @@ A progress bar that follows the temperature sits at 0 % while the heating elemen
 
 **Kettle.** A run has a warm-up (temperature does not move yet), an almost linear rise, and, when boiling, a short boil-on until the kettle switches off. Until the first degree of rise it uses learned values (assuming a somewhat slower rate, so a full kettle does not overshoot); afterwards it fits a line through the degree steps of the last 25 seconds. Kettles report whole degrees at irregular moments, so the shown remaining time is smoothed as well and counts down steadily instead of jumping. After each complete run the learned values move 30 % towards what was measured.
 
-**Room airing.** With the window open the CO2 level falls exponentially towards an equilibrium: `C(t) = E + A·e^(−λt)`. Before the level starts to fall, λ is estimated from wind speed and the indoor/outdoor temperature difference (`λ = k·√(ΔT + c·v²)`); `k` and `c` are fitted from your past airings. Once the level falls, λ and E are fitted to the measurements. With a wide open window E is the outdoor baseline; with a tilted window or people in the room it can stay above the target, then the state becomes **Target not reachable** instead of showing a made-up time. A presence sensor helps to tell this earlier.
+**Room airing.** With the window open the CO2 level falls exponentially towards an equilibrium: `C(t) = E + A·e^(−λt)`. Before the level starts to fall, λ is estimated from wind speed and the indoor/outdoor temperature difference (`λ = k·√(ΔT + c·v²)`); `k` and `c` are fitted from your past airings. Once the level falls, λ and E are fitted to the measurements. With a wide open window E is the outdoor baseline; with a tilted window or people in the room it can stay above the target, then the state becomes **Target not reachable** instead of showing a made-up time. A presence sensor helps to tell this earlier. Once not reachable, the state stays so for at least 5 minutes and only goes back to running when the (averaged) level clearly falls again, so a level wobbling just above the target does not flip it back and forth.
 
 Closing and reopening a window within 10 seconds (for example turning it from open to tilted) counts as a changed window position, not as the end of the airing.
 
 If a source sensor is unavailable, the trackers pause (entities become unavailable) instead of guessing.
+
+An airing survives a restart of Home Assistant (or a reload of the entry): the run is saved while it goes on and continues after the restart if a window is still open and Home Assistant was down for less than an hour. Sensors that come back late are waited for. A kettle run is too short for that and starts fresh.
 
 ## Entities
 
@@ -53,7 +55,15 @@ showed before, so no scene or snapshot is needed.
   every 7 seconds when the bar moves fast and up to every 20 seconds when it moves slowly.
 - Colours: your colour while running, orange when the target is not reachable, green when done
   (green stays for up to 1 minute for a kettle and 10 minutes for a room).
-- Several entries on the same strip: the slowest one is shown.
+- Several entries on the same strip: each has its own bar, all starting at the first LED. The
+  shorter bar is drawn over the longer one, so two rooms airing at the same time can overtake
+  each other. The pulse runs to the front of the longest bar.
+- A bar colour that would not stand out from the strip's own light (or from another bar) is
+  swapped for a contrasting one (violet, blue, turquoise, pink, white, in this order). White or
+  dark light does not count.
+- "Only show while the strip is on" (default on): while the strip is off the run goes on
+  without a bar; when it is turned on again, the bar fades in where the run is now. Turn it off
+  to show the bar on a dark strip as well.
 - If the strip is on, the bar is laid over its light: the integration reads the strip's
   colour and brightness every few seconds and draws it underneath, so the rest of the strip
   keeps glowing and only a little of it shines through the bar. The bar is brightened to make

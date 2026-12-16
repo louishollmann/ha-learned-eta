@@ -12,6 +12,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     ATTR_TEMPERATURE,
+    EVENT_HOMEASSISTANT_STOP,
     STATE_ON,
     STATE_UNAVAILABLE,
     STATE_UNKNOWN,
@@ -44,6 +45,8 @@ from .const import (
     CONF_WLED_BRIGHTNESS,
     CONF_WLED_COLOR,
     CONF_WLED_ENTITY,
+    CONF_WLED_ONLY_WHEN_ON,
+    RESUME_MAX_DOWNTIME_SECONDS,
     DEFAULT_WLED_BRIGHTNESS,
     DEFAULT_WLED_COLOR,
     WLED_DONE_SECONDS,
@@ -128,22 +131,29 @@ class BaseTracker:
         self._unsubs: list[CALLBACK_TYPE] = []
         self._tick_unsub: CALLBACK_TYPE | None = None
         self.signal = SIGNAL_UPDATE.format(entry.entry_id)
+        self._stored_active: dict[str, Any] | None = None  # run saved before a restart
+        self._active_saved_at = 0.0
 
     # ---- lifecycle ---------------------------------------------------
     async def async_setup(self) -> None:
         data = await self.store.async_load() or {}
         self.runs = list(data.get("runs", []))
         self._load_params(data.get("params") or {})
-        self._subscribe()
-        self._initial_check()
+        active = data.get("active")
+        self._stored_active = active if isinstance(active, dict) else None
         if wled_entity := self.options.get(CONF_WLED_ENTITY):
             self.display = async_get_display(self.hass, wled_entity)
+        self._subscribe()
+        self._unsubs.append(self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self._on_stop))
+        self._initial_check()
 
     async def async_unload(self) -> None:
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
         self._stop_ticking()
+        if self._active() is not None:
+            await self._save()  # continue the run after a reload
         if self.display is not None:
             self.display.remove(self.entry.entry_id)
 
@@ -270,10 +280,36 @@ class BaseTracker:
                 self.options.get(CONF_WLED_COLOR) or DEFAULT_WLED_COLOR[self.kind],
                 float(self.options.get(CONF_WLED_BRIGHTNESS, DEFAULT_WLED_BRIGHTNESS)) / 100.0,
                 WLED_DONE_SECONDS[self.kind],
+                bool(self.options.get(CONF_WLED_ONLY_WHEN_ON, True)),
             )
 
+    def _active(self) -> dict[str, Any] | None:
+        """The running run, to continue it after a restart (None: nothing to keep)."""
+        return None
+
+    def _store_data(self) -> dict[str, Any]:
+        data: dict[str, Any] = {"params": self.params, "runs": self.runs}
+        active = self._active()
+        if active is not None:
+            data["active"] = {**active, "saved_at": dt_util.utcnow().timestamp()}
+        elif self._stored_active is not None:
+            data["active"] = self._stored_active  # not picked up yet, keep it
+        return data
+
     async def _save(self) -> None:
-        await self.store.async_save({"params": self.params, "runs": self.runs})
+        await self.store.async_save(self._store_data())
+
+    def _save_active_soon(self, now: float, every: float = 60.0) -> None:
+        """Keep the running run on disk (at most once per `every` seconds)."""
+        if now - self._active_saved_at >= every:
+            self._active_saved_at = now
+            self.store.async_delay_save(self._store_data, 1)
+
+    @callback
+    def _on_stop(self, _event: Event) -> None:
+        if self._active() is not None:
+            # written by the store's final write during shutdown
+            self.store.async_delay_save(self._store_data, 0)
 
     def _finished(self, summary: dict[str, Any] | None, reason: str) -> None:
         if summary is None:
@@ -493,6 +529,57 @@ class VentilationTracker(BaseTracker):
 
     def _initial_check(self) -> None:
         self._update_available()
+        self._try_resume()
+
+    def _active(self) -> dict[str, Any] | None:
+        snapshot = self.engine.snapshot()
+        if snapshot is None:
+            return None
+        return {**snapshot, "reached_fired": self._reached_fired}
+
+    def _try_resume(self) -> bool:
+        """Continue an airing that was running before a restart.
+
+        Only if a window is still open, the sensors work again and HA was not
+        down too long. Sensors that are not back yet keep the saved run
+        waiting; a closed window or a too old run drops it.
+        """
+        active = self._stored_active
+        if active is None or self.engine.run is not None:
+            return False
+        now = dt_util.utcnow().timestamp()
+        states = self._window_states()
+        saved_at = float(active.get("saved_at") or 0.0)
+        if now - saved_at > RESUME_MAX_DOWNTIME_SECONDS:
+            self._drop_stored_active()
+            return False
+        if any(s in BAD_STATES for s in states) or not self._update_available():
+            return False  # not back yet
+        if not self._any_open():
+            self._drop_stored_active()
+            return False
+        try:
+            self.engine.restore(active)
+        except (KeyError, TypeError, ValueError) as err:
+            _LOGGER.warning("%s: could not continue the airing (%s)", self.entry.title, err)
+            self.engine.run = None
+            self._drop_stored_active()
+            return False
+        self._stored_active = None
+        self._reached_fired = bool(active.get("reached_fired"))
+        state = self.hass.states.get(self.co2_entity)
+        if (value := _float(state)) is not None and state is not None:
+            self.engine.on_co2(max(_ts(state), self.engine.run.segments[-1].samples[-1][0]), value)
+        self.engine.set_occupied(self._occupied() or self.engine.run.occupied)
+        _LOGGER.info("%s: continuing the airing from before the restart", self.entry.title)
+        self.estimate = self.engine.tick(now)
+        self._start_ticking()
+        self._push()
+        return True
+
+    def _drop_stored_active(self) -> None:
+        self._stored_active = None
+        self.store.async_delay_save(self._store_data, 1)
 
     def details(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -570,6 +657,8 @@ class VentilationTracker(BaseTracker):
     @callback
     def _on_window(self, event: Event[EventStateChangedData]) -> None:
         now = dt_util.utcnow().timestamp()
+        if self._stored_active is not None and self._try_resume():
+            return
         self._update_available()
         is_open = self._any_open()
         running = self.engine.run is not None
@@ -622,6 +711,8 @@ class VentilationTracker(BaseTracker):
         value = _float(new)
         now = dt_util.utcnow().timestamp()
         was_available = self.available
+        if self._stored_active is not None and self._try_resume():
+            return
         if self._update_available() != was_available and self.engine.run is None:
             self._push()
         if value is None:
@@ -662,11 +753,13 @@ class VentilationTracker(BaseTracker):
                     "duration_s": round(now - run.started) if run else None,
                 },
             )
+        self._save_active_soon(now)
         self._push()
 
     def _end(self, now: float, reason: str, learn: bool = True) -> None:
         self._stop_ticking()
         self._cancel_close()
+        self._active_saved_at = 0.0
         if learn:
             summary = self.engine.finish(now)
         else:
@@ -678,4 +771,6 @@ class VentilationTracker(BaseTracker):
                 summary = {"duration_s": round(now - run.started), "learned": []}
         self.estimate = self.engine.last_estimate
         self._finished(summary, reason)
+        if summary is None:
+            self.store.async_delay_save(self._store_data, 1)  # forget the saved run
         self._push()

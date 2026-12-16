@@ -14,7 +14,7 @@ baseline is learned per room from the lowest levels seen while airing.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import math
 from typing import Any
 
@@ -41,6 +41,13 @@ MIN_SAMPLES_UNREACHABLE = 8
 FLAT_WINDOW_S = 150.0  # the level counts as flat if it fell less than ...
 FLAT_SHARE = 0.12  # ... this share of the distance to the target in that time
 UNREACHABLE_MARGIN = 15.0  # ppm the equilibrium must sit above the target
+# once "not reachable", it stays so for a while, and then the (averaged) level
+# has to fall clearly within FLAT_WINDOW_S before it counts as running again (sensor noise of +-20 ppm
+# around a plateau would otherwise flip it every few minutes)
+RESUME_DROP_PPM = 15.0
+RESUME_DROP_SHARE = 0.25  # ... or this share of what is left to the target
+RESUME_MEAN_SAMPLES = 4  # the level is the mean of the last samples
+UNREACHABLE_HOLD_S = 300.0  # shown at least this long once "not reachable"
 MAX_REASONABLE_REST_S = 2 * 3600
 EQUILIBRIUM_PRIOR_WEIGHT = 0.3  # pseudo-observations pulling E to the baseline
 LAMBDA_GRID = [0.003 * (2.0 / 0.003) ** (i / 119) for i in range(120)]  # 1/min
@@ -152,6 +159,36 @@ class VentilationRun:
     decay_started_at: float | None = None
     reached_at: float | None = None
     estimate_at_start: float | None = None
+    unreachable_since: float | None = None  # when it became "not reachable"
+
+
+def run_to_dict(run: VentilationRun) -> dict[str, Any]:
+    """A running airing as JSON-safe data (to survive a restart)."""
+    data = asdict(run)
+    if not math.isfinite(run.min_seen):
+        data["min_seen"] = None
+    return data
+
+
+def run_from_dict(data: dict[str, Any]) -> VentilationRun:
+    segments = []
+    for seg in data.get("segments") or []:
+        fit = seg.get("fit")
+        segments.append(
+            Segment(
+                started=float(seg["started"]),
+                samples=[(float(t), float(c)) for t, c in seg.get("samples") or []],
+                decay_index=seg.get("decay_index"),
+                fit=Fit(**fit) if fit else None,
+                occupied=bool(seg.get("occupied")),
+            )
+        )
+    if not segments:
+        raise ValueError("run without segments")
+    fields = {k: v for k, v in data.items() if k != "segments"}
+    if fields.get("min_seen") is None:
+        fields["min_seen"] = math.inf
+    return VentilationRun(**fields, segments=segments)
 
 
 class VentilationEngine:
@@ -212,11 +249,24 @@ class VentilationEngine:
         estimate = self.tick(now)
         self.run.estimate_at_start = estimate.remaining
 
+    def snapshot(self) -> dict[str, Any] | None:
+        """The running airing, to continue it after a restart."""
+        if self.run is None:
+            return None
+        return {"run": run_to_dict(self.run), "progress": self.smoother.value}
+
+    def restore(self, data: dict[str, Any]) -> None:
+        """Continue an airing from snapshot(); raises on broken data."""
+        self.run = run_from_dict(data["run"])
+        self.smoother = ProgressSmoother()
+        self.smoother.value = min(max(float(data.get("progress") or 0.0), 0.0), 0.99)
+
     def window_changed(self, now: float) -> None:
         """Window position changed without closing (e.g. open -> tilted)."""
         run = self.run
         if run is None:
             return
+        run.unreachable_since = None  # judge the new position afresh
         last = run.segments[-1].samples[-1]
         run.segments.append(Segment(started=now, samples=[(now, last[1])], occupied=run.occupied))
 
@@ -395,6 +445,42 @@ class VentilationEngine:
         self.params["c_wind"] = c
 
     def _remaining(self, now: float) -> tuple[float | None, str]:
+        """Estimate with a hysteresis for "not reachable"."""
+        run = self.run
+        assert run is not None
+        rest, phase = self._estimate(now)
+        if phase == PHASE_DONE:
+            return rest, phase
+        if run.unreachable_since is None:
+            if phase == PHASE_UNREACHABLE:
+                run.unreachable_since = now
+            return rest, phase
+        if (
+            phase != PHASE_UNREACHABLE
+            and now - run.unreachable_since >= UNREACHABLE_HOLD_S
+            and self._falling_clearly(run.segments[-1])
+        ):
+            run.unreachable_since = None
+            return rest, phase
+        return None, PHASE_UNREACHABLE
+
+    def _falling_clearly(self, seg: Segment) -> bool:
+        """The averaged level fell clearly over the last FLAT_WINDOW_S."""
+        samples = seg.samples
+        last_t = samples[-1][0]
+        older = [i for i, (t, _) in enumerate(samples) if t <= last_t - FLAT_WINDOW_S]
+        if not older or older[-1] + 1 < RESUME_MEAN_SAMPLES:
+            return False
+
+        def mean(upto: int) -> float:
+            part = samples[upto + 1 - RESUME_MEAN_SAMPLES : upto + 1]
+            return sum(c for _, c in part) / len(part)
+
+        now_level, then_level = mean(len(samples) - 1), mean(older[-1])
+        drop = max(RESUME_DROP_PPM, RESUME_DROP_SHARE * max(now_level - self.target, 0.0))
+        return now_level <= then_level - drop
+
+    def _estimate(self, now: float) -> tuple[float | None, str]:
         run = self.run
         assert run is not None
         target = self.target

@@ -11,15 +11,23 @@ from custom_components.learned_eta.const import DOMAIN
 from custom_components.learned_eta.engine.common import Estimate
 from custom_components.learned_eta.wled import (
     BAR_LEVEL,
+    FALLBACK_COLORS,
     GAMMA,
+    Bar,
     Source,
     LED_FADE_S,
     PULSE_EVERY_MAX_S,
     PULSE_EVERY_MIN_S,
     WledDisplay,
     background_from_state,
+    front_led,
+    hue,
+    hue_distance,
+    light_color,
+    pick_colors,
     pulse_interval,
     render,
+    render_bars,
     target_percent,
     to_bytes,
 )
@@ -96,23 +104,51 @@ def test_pulse_interval_follows_the_speed() -> None:
     assert PULSE_EVERY_MIN_S < pulse_interval(medium, 94) < PULSE_EVERY_MAX_S
 
 
-def test_front_led_fades_in_quickly_then_waits(hass: HomeAssistant) -> None:
-    display = WledDisplay(hass, "10.0.0.5")
-    display._shown = 10.5  # 10.5 % of 20 LEDs = 2.1 LEDs
-    assert display._front_led(20, 0.0) == 0.0
+def test_front_led_fades_in_quickly_then_waits() -> None:
+    bar = Bar(shown=10.5, shown_at=0.0, full=0)  # 10.5 % of 20 LEDs = 2.1 LEDs
+    assert front_led(bar, 20, 0.0) == 0.0
     # catching up from 0 to 2 LEDs goes faster than one fade per LED
     t, values = 0.0, []
     while t < 3 * LED_FADE_S:
         t += 0.05
-        values.append(display._front_led(20, t))
+        values.append(front_led(bar, 20, t))
     assert values[-1] == 2.0
     assert all(b >= a for a, b in zip(values, values[1:]))
     # the next LED waits until the estimate gets there, then fades in within LED_FADE_S
-    display._shown = 15.0  # 3 LEDs
-    assert display._front_led(20, 10.0) == 2.0
-    mid = display._front_led(20, 10.0 + LED_FADE_S / 2)
+    bar.shown = 15.0  # 3 LEDs
+    assert front_led(bar, 20, 10.0) == 2.0
+    mid = front_led(bar, 20, 10.0 + LED_FADE_S / 2)
     assert 2.4 < mid < 2.6
-    assert display._front_led(20, 10.0 + LED_FADE_S + 0.01) == 3.0
+    assert front_led(bar, 20, 10.0 + LED_FADE_S + 0.01) == 3.0
+
+
+def test_shorter_bar_is_drawn_over_the_longer_one() -> None:
+    red, blue = (255.0, 0.0, 0.0), (0.0, 0.0, 255.0)
+    for bars in ([(3.0, red), (7.0, blue)], [(7.0, blue), (3.0, red)]):
+        frame = render_bars(10, bars)
+        assert all(p[0] > 0 and p[2] == 0 for p in frame[:3])
+        assert all(p[2] > 0 and p[0] == 0 for p in frame[3:7])
+        assert frame[7:] == [(0.0, 0.0, 0.0)] * 3
+    # overtaking: the other bar is in front now
+    frame = render_bars(10, [(8.0, red), (5.0, blue)])
+    assert frame[4][2] > 0 and frame[6][0] > 0
+
+
+def test_bar_colour_changes_if_it_would_not_stand_out() -> None:
+    orange_light = light_color(background_from_state(ORANGE_STATE, 10, 2.8)[0])
+    kettle = (255.0, 30.0, 0.0)
+    (picked,) = pick_colors([kettle], orange_light, [True])
+    assert picked != kettle
+    assert hue_distance(hue(picked), hue(orange_light)) >= 45
+    # on a dark or white strip the chosen colour stays
+    assert pick_colors([kettle], (0.0, 0.0, 0.0), [True]) == [kettle]
+    assert pick_colors([kettle], (200.0, 190.0, 180.0), [True]) == [kettle]
+    # two rooms in the same colour get two colours, done bars may share green
+    cyan = (0.0, 190.0, 255.0)
+    first, second = pick_colors([cyan, cyan], (0.0, 0.0, 0.0), [True, True])
+    assert first == cyan and second == FALLBACK_COLORS[0]
+    green = (0.0, 220.0, 60.0)
+    assert pick_colors([green, green], (0.0, 0.0, 0.0), [False, False]) == [green, green]
 
 
 async def test_entry_drives_the_strip(hass: HomeAssistant) -> None:
@@ -171,4 +207,75 @@ async def test_entry_drives_the_strip(hass: HomeAssistant) -> None:
         assert frames[-1] == background  # faded back into the strip's own light
         await asyncio.sleep(0.2)
         assert len(frames) == count  # stopped sending, WLED falls back by itself
+        await hass.config_entries.async_unload(entry.entry_id)
+
+
+async def test_bar_waits_while_the_strip_is_off(hass: HomeAssistant) -> None:
+    wled_entry = MockConfigEntry(domain="wled", data={"host": "10.0.0.6"})
+    wled_entry.add_to_hass(hass)
+    er.async_get(hass).async_get_or_create(
+        "light", "wled", "strip2", config_entry=wled_entry, suggested_object_id="strip2"
+    )
+    hass.states.async_set("sensor.kettle_status", "idle")
+    hass.states.async_set("sensor.kettle_temperature", "23")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Kettle",
+        data={"kind": "kettle"},
+        options={
+            "status_entity": "sensor.kettle_status",
+            "temperature_entity": "sensor.kettle_temperature",
+            "wled_entity": "light.strip2",
+        },
+    )
+    entry.add_to_hass(hass)
+    strip = {"state": {**ORANGE_STATE, "on": False}}
+    frames: list[bytes] = []
+
+    async def fake_setup(self: WledDisplay) -> bool:
+        self._count = 10
+        return True
+
+    async def fake_json(self: WledDisplay, path: str) -> dict:
+        return strip["state"]
+
+    with (
+        patch.object(WledDisplay, "_setup", fake_setup),
+        patch.object(WledDisplay, "_get_json", fake_json),
+        patch.object(WledDisplay, "_send", lambda self, px: frames.append(to_bytes(px))),
+        patch("custom_components.learned_eta.wled.FADE_OUT_S", 0.2),
+        patch("custom_components.learned_eta.wled.FADE_IN_S", 0.2),
+        patch("custom_components.learned_eta.wled.STATE_POLL_S", 0.1),
+        patch("custom_components.learned_eta.wled.HIDDEN_INTERVAL_S", 0.05),
+    ):
+        assert await hass.config_entries.async_setup(entry.entry_id)
+        await hass.async_block_till_done()
+        display = entry.runtime_data.display
+
+        # the run goes on, but the strip is off: nothing is sent
+        hass.states.async_set("sensor.kettle_status", "heating")
+        await hass.async_block_till_done()
+        await asyncio.sleep(0.3)
+        assert frames == []
+        assert display._task is not None  # still following the run
+
+        # turned on: the bar fades in over the strip's light
+        strip["state"] = ORANGE_STATE
+        await asyncio.sleep(0.6)
+        assert frames
+        background = to_bytes(background_from_state(ORANGE_STATE, 10, 2.8)[0])
+        assert frames[-1] != background
+
+        # turned off again: fades out and stops sending, the run goes on
+        strip["state"] = {**ORANGE_STATE, "on": False}
+        await asyncio.sleep(0.6)
+        count = len(frames)
+        await asyncio.sleep(0.2)
+        assert len(frames) == count
+        assert entry.runtime_data.estimate.phase != "idle"
+
+        hass.states.async_set("sensor.kettle_status", "idle")
+        await hass.async_block_till_done()
+        await asyncio.sleep(0.2)
+        assert display._task is None
         await hass.config_entries.async_unload(entry.entry_id)

@@ -20,6 +20,7 @@ from .const import (
     CONF_WLED_BRIGHTNESS,
     CONF_WLED_COLOR,
     CONF_WLED_ENTITY,
+    CONF_WLED_ONLY_WHEN_ON,
     DEFAULT_WLED_BRIGHTNESS,
     DEFAULT_WLED_COLOR,
     CONF_BOIL_STATES,
@@ -184,6 +185,9 @@ def wled_fields(kind: str, d: dict[str, Any]) -> dict[Any, Any]:
                 mode=selector.NumberSelectorMode.SLIDER,
             )
         ),
+        vol.Optional(
+            CONF_WLED_ONLY_WHEN_ON, default=d.get(CONF_WLED_ONLY_WHEN_ON, True)
+        ): selector.BooleanSelector(),
     }
 
 

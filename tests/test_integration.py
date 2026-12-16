@@ -9,6 +9,7 @@ from freezegun.api import FrozenDateTimeFactory
 import pytest
 
 from homeassistant import config_entries
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ServiceValidationError
@@ -331,3 +332,108 @@ async def test_kettle_starts_when_temperature_arrives_late(
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert hass.states.get(phase_id).state in ("waiting", "running")
+
+
+VENT_OPTIONS = {
+    "co2_entity": "sensor.co2",
+    "window_entities": ["binary_sensor.window"],
+    "target_offset": 50,
+    "initial_baseline": 395,
+}
+
+
+async def _airing_for_a_while(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> tuple[MockConfigEntry, str, list]:
+    run = next(r for r in load("ventilation_runs.json") if r["name"] == "wide_open_windy")
+    hass.states.async_set("binary_sensor.window", "off")
+    hass.states.async_set("sensor.co2", str(run["start_co2"]))
+    entry = await _setup(hass, "ventilation", VENT_OPTIONS)
+    progress_id = er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_progress"
+    )
+    hass.states.async_set("binary_sensor.window", "on")
+    await hass.async_block_till_done()
+    samples = list(run["co2"])
+    for elapsed in range(5, 245, 5):
+        freezer.tick(timedelta(seconds=5))
+        while samples and samples[0][0] <= elapsed:
+            hass.states.async_set("sensor.co2", str(samples.pop(0)[1]))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    return entry, progress_id, samples
+
+
+async def test_airing_continues_after_a_restart(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry, progress_id, samples = await _airing_for_a_while(hass, freezer)
+    before = float(hass.states.get(progress_id).state)
+    assert before > 0
+    finished = async_capture_events(hass, f"{DOMAIN}_finished")
+
+    # HA goes down with the window open; the sensors come back after a while
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    hass.states.async_set("binary_sensor.window", "unavailable")
+    freezer.tick(timedelta(seconds=60))
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    phase_id = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_phase")
+    assert hass.states.get(phase_id).state == "unavailable"
+    hass.states.async_set("sensor.co2", str(samples.pop(0)[1]))
+    hass.states.async_set("binary_sensor.window", "on")
+    await hass.async_block_till_done()
+    assert hass.states.get(phase_id).state in ("running", "waiting")
+    assert float(hass.states.get(progress_id).state) >= before
+    assert finished == []  # the run was not cut in two
+
+    hass.states.async_set("binary_sensor.window", "off")
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=15))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert len(finished) == 1
+    assert finished[0].data["duration_s"] >= 300
+
+
+async def test_airing_is_dropped_if_the_window_closed_meanwhile(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry, progress_id, _ = await _airing_for_a_while(hass, freezer)
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    hass.states.async_set("binary_sensor.window", "off")
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert float(hass.states.get(progress_id).state) == 0
+    # opening the window later starts a new airing, not the old one
+    hass.states.async_set("binary_sensor.window", "on")
+    await hass.async_block_till_done()
+    assert float(hass.states.get(progress_id).state) < 10
+
+
+async def test_airing_is_dropped_after_a_long_downtime(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    entry, progress_id, _ = await _airing_for_a_while(hass, freezer)
+    await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(hours=2))
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert float(hass.states.get(progress_id).state) < 10
+
+
+async def test_running_airing_is_saved_on_shutdown(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hass_storage: dict
+) -> None:
+    entry, _, _ = await _airing_for_a_while(hass, freezer)
+    hass.bus.async_fire(EVENT_HOMEASSISTANT_STOP)
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=2))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    saved = hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]["active"]
+    assert saved["run"]["segments"][0]["samples"]
+    assert saved["saved_at"] > saved["run"]["started"]

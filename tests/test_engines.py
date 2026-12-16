@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import itertools
+import json
+import math
 
 import pytest
 
@@ -150,3 +152,65 @@ def test_presence_does_not_report_unreachable_while_still_falling() -> None:
         estimate = engine.tick(t)
         assert estimate.phase != "unreachable", t
     assert estimate.remaining is not None
+
+
+def _plateau_above_target() -> list[tuple[float, float]]:
+    """Fast decay to a noisy level just above the target, then a late fall below it."""
+    noise = [12, -8, 20, -15, 5, 25, -10, 0]
+    points = [
+        (float(t), 470 + 1400 * math.exp(-t / 180) + noise[(t // 30) % 8])
+        for t in range(0, 2400, 30)
+    ]
+    return points + [(2400.0 + 30 * k, 470.0 - 12 * k) for k in range(1, 8)]
+
+
+def test_unreachable_does_not_flip_back_on_noise() -> None:
+    engine = VentilationEngine({"baseline": 395.0})
+    points = _plateau_above_target()
+    engine.start(0, 1900, 21, 5, 2.0)
+    pending, phases = list(points), []
+    for t in range(1, int(points[-1][0]) + 5, 5):
+        while pending and pending[0][0] <= t:
+            engine.on_co2(*pending.pop(0))
+        phases.append((t, engine.tick(t).phase))
+    first = next(t for t, phase in phases if phase == "unreachable")
+    # stays "not reachable" while the level only wobbles around the plateau ...
+    assert all(phase == "unreachable" for t, phase in phases if first <= t < 2400)
+    # ... and comes back once it really falls below the target
+    assert phases[-1][1] == "done"
+
+
+def test_unreachable_resumes_when_the_level_falls_clearly() -> None:
+    engine = VentilationEngine({"baseline": 395.0})
+    points = [p for p in _plateau_above_target() if p[0] < 1500]
+    # someone leaves the room: the level falls on towards the baseline
+    points += [(1500.0 + 30 * k, 480 - 4 * k) for k in range(1, 20)]
+    engine.start(0, 1900, 21, 5, 2.0)
+    pending, phases = list(points), []
+    for t in range(1, int(points[-1][0]) + 5, 5):
+        while pending and pending[0][0] <= t:
+            engine.on_co2(*pending.pop(0))
+        phases.append(engine.tick(t).phase)
+    first = phases.index("unreachable")
+    assert "running" in phases[first:]
+
+
+def test_ventilation_run_survives_a_snapshot() -> None:
+    run = VENT["wide_open_windy"]
+    engine = VentilationEngine({"baseline": 395.0})
+    engine.start(0, run["start_co2"], run["indoor"], run["outdoor"], 3.0)
+    for t, v in run["co2"][:8]:
+        engine.on_co2(t, v)
+        engine.tick(t)
+    stamp = run["co2"][7][0]
+    saved = json.loads(json.dumps(engine.snapshot()))
+    copy = VentilationEngine({"baseline": 395.0})
+    copy.restore(saved)
+    a, b = engine.tick(stamp + 5), copy.tick(stamp + 5)
+    assert a == b
+    for t, v in run["co2"][8:]:
+        engine.on_co2(t, v)
+        copy.on_co2(t, v)
+    end = run["co2"][-1][0] + 5
+    assert engine.tick(end) == copy.tick(end)
+    assert copy.finish(end)["reached_target"]

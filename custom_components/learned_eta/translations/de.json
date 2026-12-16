@@ -24,11 +24,13 @@
           "warm_target_template": "Template mit der eingestellten Temperatur (für Erwärmen)",
           "wled_entity": "WLED-Streifen für einen Ladebalken (optional)",
           "wled_color": "Balkenfarbe während des Laufs",
-          "wled_brightness": "Helligkeit des Balkens"
+          "wled_brightness": "Helligkeit des Balkens",
+          "wled_only_when_on": "Nur anzeigen, wenn der Streifen an ist"
         },
         "data_description": {
           "warm_target_template": "Nur nötig, wenn der Wasserkocher auf eine eingestellte Temperatur erwärmen kann, z. B. {{ states('number.wasserkocher_zieltemperatur') }}",
-          "wled_entity": "Zeigt den Fortschritt als Balken, solange ein Lauf läuft. Danach zeigt der Streifen von selbst wieder, was er vorher zeigte. Orange: Ziel nicht erreichbar, grün: fertig."
+          "wled_entity": "Zeigt den Fortschritt als Balken, solange ein Lauf läuft. Danach zeigt der Streifen von selbst wieder, was er vorher zeigte. Orange: Ziel nicht erreichbar, grün: fertig.",
+          "wled_only_when_on": "Ist der Streifen aus, läuft der Lauf weiter, aber ohne Balken. Wird er eingeschaltet, erscheint der Balken dort, wo der Lauf gerade steht."
         }
       },
       "ventilation": {
@@ -47,11 +49,13 @@
           "initial_baseline": "Startwert für den Grundwert draußen",
           "wled_entity": "WLED-Streifen für einen Ladebalken (optional)",
           "wled_color": "Balkenfarbe während des Laufs",
-          "wled_brightness": "Helligkeit des Balkens"
+          "wled_brightness": "Helligkeit des Balkens",
+          "wled_only_when_on": "Nur anzeigen, wenn der Streifen an ist"
         },
         "data_description": {
           "presence_entity": "Wer im Raum ist, atmet weiter CO2 aus. Bei gekipptem Fenster bleibt der Wert dann über dem Ziel; der Sensor hilft, das früher zu erkennen.",
-          "wled_entity": "Zeigt den Fortschritt als Balken, solange ein Lauf läuft. Danach zeigt der Streifen von selbst wieder, was er vorher zeigte. Orange: Ziel nicht erreichbar, grün: fertig."
+          "wled_entity": "Zeigt den Fortschritt als Balken, solange ein Lauf läuft. Danach zeigt der Streifen von selbst wieder, was er vorher zeigte. Orange: Ziel nicht erreichbar, grün: fertig.",
+          "wled_only_when_on": "Ist der Streifen aus, läuft der Lauf weiter, aber ohne Balken. Wird er eingeschaltet, erscheint der Balken dort, wo der Lauf gerade steht."
         }
       }
     },
@@ -83,12 +87,14 @@
           "initial_baseline": "Startwert für den Grundwert draußen",
           "wled_entity": "WLED-Streifen für einen Ladebalken (optional)",
           "wled_color": "Balkenfarbe während des Laufs",
-          "wled_brightness": "Helligkeit des Balkens"
+          "wled_brightness": "Helligkeit des Balkens",
+          "wled_only_when_on": "Nur anzeigen, wenn der Streifen an ist"
         },
         "data_description": {
           "warm_target_template": "Nur nötig, wenn der Wasserkocher auf eine eingestellte Temperatur erwärmen kann, z. B. {{ states('number.wasserkocher_zieltemperatur') }}",
           "presence_entity": "Wer im Raum ist, atmet weiter CO2 aus. Bei gekipptem Fenster bleibt der Wert dann über dem Ziel; der Sensor hilft, das früher zu erkennen.",
-          "wled_entity": "Zeigt den Fortschritt als Balken, solange ein Lauf läuft. Danach zeigt der Streifen von selbst wieder, was er vorher zeigte. Orange: Ziel nicht erreichbar, grün: fertig."
+          "wled_entity": "Zeigt den Fortschritt als Balken, solange ein Lauf läuft. Danach zeigt der Streifen von selbst wieder, was er vorher zeigte. Orange: Ziel nicht erreichbar, grün: fertig.",
+          "wled_only_when_on": "Ist der Streifen aus, läuft der Lauf weiter, aber ohne Balken. Wird er eingeschaltet, erscheint der Balken dort, wo der Lauf gerade steht."
         }
       }
     }
