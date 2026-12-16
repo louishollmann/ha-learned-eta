@@ -25,12 +25,12 @@
           "wled_entity": "WLED strip for a progress bar (optional)",
           "wled_color": "Bar colour while running",
           "wled_brightness": "Bar brightness",
-          "wled_only_when_on": "Only show while the strip is on"
+          "wled_hide_entity": "Hide the bar while this entity is on (optional)"
         },
         "data_description": {
           "warm_target_template": "Only needed if the kettle can heat to a set temperature, e.g. {{ states('number.kettle_target_temperature') }}",
           "wled_entity": "Shows the progress as a bar while a run is going. The strip returns to what it showed before by itself. Orange: target not reachable, green: done.",
-          "wled_only_when_on": "While the strip is off the run goes on without a bar. Turned on again, the bar appears where the run is now."
+          "wled_hide_entity": "For a strip that is off on purpose, e.g. curtains closed or nobody home. The run goes on; when the entity turns off, the bar appears where the run is now. Without an entity the bar is shown on a switched-off strip as well."
         }
       },
       "ventilation": {
@@ -50,12 +50,12 @@
           "wled_entity": "WLED strip for a progress bar (optional)",
           "wled_color": "Bar colour while running",
           "wled_brightness": "Bar brightness",
-          "wled_only_when_on": "Only show while the strip is on"
+          "wled_hide_entity": "Hide the bar while this entity is on (optional)"
         },
         "data_description": {
           "presence_entity": "Someone in the room keeps adding CO2. With a tilted window the level can stay above the target; this sensor helps to detect that earlier.",
           "wled_entity": "Shows the progress as a bar while a run is going. The strip returns to what it showed before by itself. Orange: target not reachable, green: done.",
-          "wled_only_when_on": "While the strip is off the run goes on without a bar. Turned on again, the bar appears where the run is now."
+          "wled_hide_entity": "For a strip that is off on purpose, e.g. curtains closed or nobody home. The run goes on; when the entity turns off, the bar appears where the run is now. Without an entity the bar is shown on a switched-off strip as well."
         }
       }
     },
@@ -88,13 +88,13 @@
           "wled_entity": "WLED strip for a progress bar (optional)",
           "wled_color": "Bar colour while running",
           "wled_brightness": "Bar brightness",
-          "wled_only_when_on": "Only show while the strip is on"
+          "wled_hide_entity": "Hide the bar while this entity is on (optional)"
         },
         "data_description": {
           "warm_target_template": "Only needed if the kettle can heat to a set temperature, e.g. {{ states('number.kettle_target_temperature') }}",
           "presence_entity": "Someone in the room keeps adding CO2. With a tilted window the level can stay above the target; this sensor helps to detect that earlier.",
           "wled_entity": "Shows the progress as a bar while a run is going. The strip returns to what it showed before by itself. Orange: target not reachable, green: done.",
-          "wled_only_when_on": "While the strip is off the run goes on without a bar. Turned on again, the bar appears where the run is now."
+          "wled_hide_entity": "For a strip that is off on purpose, e.g. curtains closed or nobody home. The run goes on; when the entity turns off, the bar appears where the run is now. Without an entity the bar is shown on a switched-off strip as well."
         }
       }
     }

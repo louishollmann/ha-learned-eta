@@ -61,9 +61,10 @@ showed before, so no scene or snapshot is needed.
 - A bar colour that would not stand out from the strip's own light (or from another bar) is
   swapped for a contrasting one (violet, blue, turquoise, pink, white, in this order). White or
   dark light does not count.
-- "Only show while the strip is on" (default on): while the strip is off the run goes on
-  without a bar; when it is turned on again, the bar fades in where the run is now. Turn it off
-  to show the bar on a dark strip as well.
+- The bar is shown on a switched-off strip as well (a strip that is simply not on yet). For a
+  strip that is off on purpose (curtains closed, nobody home …) name an entity under "Hide the
+  bar while this entity is on", e.g. a template binary sensor. While it is on, the run goes on
+  without a bar; when it turns off, the bar fades in where the run is now.
 - If the strip is on, the bar is laid over its light: the integration reads the strip's
   colour and brightness every few seconds and draws it underneath, so the rest of the strip
   keeps glowing and only a little of it shines through the bar. The bar is brightened to make

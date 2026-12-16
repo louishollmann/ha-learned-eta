@@ -17,8 +17,9 @@ The integration reads the strip's own state every few seconds:
   brightness are drawn underneath, so the rest of the strip keeps glowing).
 * A bar colour too close to that light, or to another bar, is swapped for a
   contrasting one.
-* While the strip is off, nothing is shown (unless an entry asks for the bar
-  regardless); turned on again, the bars fade in where the runs are now.
+* An entry can name an entity that hides its bar while it is on (strip
+  switched off on purpose, e.g. curtains closed or nobody home). The run goes
+  on; when the entity turns off, the bar fades in where the run is now.
 
 At the end the bars fade back into the strip's own light (or into darkness),
 and when WLED takes over again nothing jumps.
@@ -103,7 +104,7 @@ class Source:
     estimate: Estimate
     updated: float
     done_until: float | None = None
-    only_when_on: bool = True
+    hidden: bool = False  # switched off on purpose, the run goes on
     first_seen: float = 0.0
 
 
@@ -352,7 +353,6 @@ class WledDisplay:
         self._next_pulse = 0.0
         self._gamma = DEFAULT_COLOR_GAMMA
         self._bri: int | None = None  # the strip's master brightness
-        self._strip_on: bool | None = None  # None = not known
         self._bg_target: Pixels | None = None  # the strip's own light
         self._bg: Pixels | None = None  # ... as drawn, blending into changes
         self._poll_task: asyncio.Task | None = None
@@ -366,7 +366,7 @@ class WledDisplay:
         color: tuple[int, int, int] | list[int],
         brightness: float,
         done_hold: float,
-        only_when_on: bool = True,
+        hidden: bool = False,
     ) -> None:
         now = time.monotonic()
         if estimate.phase not in ACTIVE_PHASES:
@@ -379,7 +379,7 @@ class WledDisplay:
         first_seen = old.first_seen if old else now
         rgb = (int(color[0]), int(color[1]), int(color[2]))
         self.sources[entry_id] = Source(
-            rgb, brightness, estimate, now, done_until, only_when_on, first_seen
+            rgb, brightness, estimate, now, done_until, hidden, first_seen
         )
         if self._task is None:
             self._task = self.hass.async_create_background_task(
@@ -392,12 +392,6 @@ class WledDisplay:
 
     def _visible(self, now: float) -> dict[str, Source]:
         return {k: s for k, s in self.sources.items() if s.done_until is None or now < s.done_until}
-
-    def _allowed(self, visible: dict[str, Source]) -> bool:
-        """Show the bars? Not while the strip is off, unless an entry wants them anyway."""
-        if self._strip_on is not False:
-            return True
-        return any(not s.only_when_on for s in visible.values())
 
     async def _setup(self) -> bool:
         if self._count is None:
@@ -442,7 +436,6 @@ class WledDisplay:
         state = await self._get_json("state")
         if state is not None and self._count:
             self._bg_target, self._bri = background_from_state(state, self._count, self._gamma)
-            self._strip_on = bool(state.get("on"))
 
     def _background(self, now: float, dt: float) -> Pixels:
         polling = self._poll_task is not None and not self._poll_task.done()
@@ -480,15 +473,17 @@ class WledDisplay:
                 last_at = now
                 background = self._background(now, dt)
                 visible = self._visible(now)
-                show = bool(visible) and self._allowed(visible)
+                shown = {k: s for k, s in visible.items() if not s.hidden}
+                show = bool(shown)
                 if show:
                     alpha = min(alpha + dt / FADE_IN_S, 1.0)
-                    frame = self._frame(visible, now, dt, background)
+                    frame = self._frame(shown, now, dt, background)
                 else:
                     alpha = max(alpha - dt / FADE_OUT_S, 0.0)
-                    if visible and frame is not None:
-                        # strip turned off: fade out the bars as they are now
-                        frame = self._frame(visible, now, dt, background)
+                    fading = {k: s for k, s in visible.items() if k in self.bars}
+                    if fading and frame is not None:
+                        # hidden on purpose: fade out the bars as they are now
+                        frame = self._frame(fading, now, dt, background)
                 if alpha > 0 and frame is not None:
                     self._send(blend(background, frame, smooth(alpha)))
                 elif not show:

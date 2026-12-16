@@ -45,7 +45,7 @@ from .const import (
     CONF_WLED_BRIGHTNESS,
     CONF_WLED_COLOR,
     CONF_WLED_ENTITY,
-    CONF_WLED_ONLY_WHEN_ON,
+    CONF_WLED_HIDE_ENTITY,
     RESUME_MAX_DOWNTIME_SECONDS,
     DEFAULT_WLED_BRIGHTNESS,
     DEFAULT_WLED_COLOR,
@@ -144,6 +144,8 @@ class BaseTracker:
         if wled_entity := self.options.get(CONF_WLED_ENTITY):
             self.display = async_get_display(self.hass, wled_entity)
         self._subscribe()
+        if hide := self.options.get(CONF_WLED_HIDE_ENTITY):
+            self._track([hide], self._on_hide_changed)
         self._unsubs.append(self.hass.bus.async_listen(EVENT_HOMEASSISTANT_STOP, self._on_stop))
         self._initial_check()
 
@@ -280,7 +282,7 @@ class BaseTracker:
                 self.options.get(CONF_WLED_COLOR) or DEFAULT_WLED_COLOR[self.kind],
                 float(self.options.get(CONF_WLED_BRIGHTNESS, DEFAULT_WLED_BRIGHTNESS)) / 100.0,
                 WLED_DONE_SECONDS[self.kind],
-                bool(self.options.get(CONF_WLED_ONLY_WHEN_ON, True)),
+                self._bar_hidden(),
             )
 
     def _active(self) -> dict[str, Any] | None:
@@ -298,6 +300,17 @@ class BaseTracker:
 
     async def _save(self) -> None:
         await self.store.async_save(self._store_data())
+
+    def _bar_hidden(self) -> bool:
+        """The bar is switched off on purpose (option "hide the bar while ... is on")."""
+        hide = self.options.get(CONF_WLED_HIDE_ENTITY)
+        state = self.hass.states.get(hide) if hide else None
+        return state is not None and state.state == STATE_ON
+
+    @callback
+    def _on_hide_changed(self, _event: Event[EventStateChangedData]) -> None:
+        if self.display is not None:
+            self._push()
 
     def _save_active_soon(self, now: float, every: float = 60.0) -> None:
         """Keep the running run on disk (at most once per `every` seconds)."""

@@ -210,7 +210,7 @@ async def test_entry_drives_the_strip(hass: HomeAssistant) -> None:
         await hass.config_entries.async_unload(entry.entry_id)
 
 
-async def test_bar_waits_while_the_strip_is_off(hass: HomeAssistant) -> None:
+async def test_bar_hides_while_switched_off_on_purpose(hass: HomeAssistant) -> None:
     wled_entry = MockConfigEntry(domain="wled", data={"host": "10.0.0.6"})
     wled_entry.add_to_hass(hass)
     er.async_get(hass).async_get_or_create(
@@ -218,6 +218,7 @@ async def test_bar_waits_while_the_strip_is_off(hass: HomeAssistant) -> None:
     )
     hass.states.async_set("sensor.kettle_status", "idle")
     hass.states.async_set("sensor.kettle_temperature", "23")
+    hass.states.async_set("binary_sensor.strip_off_on_purpose", "off")
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="Kettle",
@@ -226,10 +227,11 @@ async def test_bar_waits_while_the_strip_is_off(hass: HomeAssistant) -> None:
             "status_entity": "sensor.kettle_status",
             "temperature_entity": "sensor.kettle_temperature",
             "wled_entity": "light.strip2",
+            "wled_hide_entity": "binary_sensor.strip_off_on_purpose",
         },
     )
     entry.add_to_hass(hass)
-    strip = {"state": {**ORANGE_STATE, "on": False}}
+    off_state = {**ORANGE_STATE, "on": False}
     frames: list[bytes] = []
 
     async def fake_setup(self: WledDisplay) -> bool:
@@ -237,45 +239,47 @@ async def test_bar_waits_while_the_strip_is_off(hass: HomeAssistant) -> None:
         return True
 
     async def fake_json(self: WledDisplay, path: str) -> dict:
-        return strip["state"]
+        return off_state
 
+    dark = bytes(30)
     with (
         patch.object(WledDisplay, "_setup", fake_setup),
         patch.object(WledDisplay, "_get_json", fake_json),
         patch.object(WledDisplay, "_send", lambda self, px: frames.append(to_bytes(px))),
         patch("custom_components.learned_eta.wled.FADE_OUT_S", 0.2),
         patch("custom_components.learned_eta.wled.FADE_IN_S", 0.2),
-        patch("custom_components.learned_eta.wled.STATE_POLL_S", 0.1),
         patch("custom_components.learned_eta.wled.HIDDEN_INTERVAL_S", 0.05),
     ):
         assert await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
         display = entry.runtime_data.display
 
-        # the run goes on, but the strip is off: nothing is sent
+        # strip simply not on yet: the bar shows anyway
         hass.states.async_set("sensor.kettle_status", "heating")
         await hass.async_block_till_done()
-        await asyncio.sleep(0.3)
-        assert frames == []
-        assert display._task is not None  # still following the run
+        await asyncio.sleep(0.4)
+        assert frames and entry.entry_id in display.bars
 
-        # turned on: the bar fades in over the strip's light
-        strip["state"] = ORANGE_STATE
-        await asyncio.sleep(0.6)
-        assert frames
-        background = to_bytes(background_from_state(ORANGE_STATE, 10, 2.8)[0])
-        assert frames[-1] != background
-
-        # turned off again: fades out and stops sending, the run goes on
-        strip["state"] = {**ORANGE_STATE, "on": False}
-        await asyncio.sleep(0.6)
+        # switched off on purpose: fades out, nothing more is sent, the run goes on
+        hass.states.async_set("binary_sensor.strip_off_on_purpose", "on")
+        await hass.async_block_till_done()
+        await asyncio.sleep(0.5)
+        assert frames[-1] == dark
+        assert display.bars == {}
         count = len(frames)
         await asyncio.sleep(0.2)
         assert len(frames) == count
+        assert display._task is not None
         assert entry.runtime_data.estimate.phase != "idle"
+
+        # allowed again: the bar comes back
+        hass.states.async_set("binary_sensor.strip_off_on_purpose", "off")
+        await hass.async_block_till_done()
+        await asyncio.sleep(0.4)
+        assert len(frames) > count and entry.entry_id in display.bars
 
         hass.states.async_set("sensor.kettle_status", "idle")
         await hass.async_block_till_done()
-        await asyncio.sleep(0.2)
+        await asyncio.sleep(0.4)
         assert display._task is None
         await hass.config_entries.async_unload(entry.entry_id)
