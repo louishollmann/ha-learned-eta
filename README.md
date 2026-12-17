@@ -21,6 +21,18 @@ A progress bar that follows the temperature sits at 0 % while the heating elemen
 
 **Room airing.** With the window open the CO2 level falls exponentially towards an equilibrium: `C(t) = E + A·e^(−λt)`. Before the level starts to fall, λ is estimated from wind speed and the indoor/outdoor temperature difference (`λ = k·√(ΔT + c·v²)`); `k` and `c` are fitted from your past airings. Once the level falls, λ and E are fitted to the measurements. With a wide open window E is the outdoor baseline; with a tilted window or people in the room it can stay above the target, then the state becomes **Target not reachable** instead of showing a made-up time. A presence sensor helps to tell this earlier. Once not reachable, the state stays so for at least 5 minutes and only goes back to running when the (averaged) level clearly falls again, so a level wobbling just above the target does not flip it back and forth.
 
+**Door to the next room (optional).** With a door contact (and, if you like, the neighbour's window contacts and CO2 sensor) the engine knows how the room is coupled to the one next door:
+
+| Coupling (`coupling` attribute) | Situation | Effect |
+|---|---|---|
+| `separate` | door closed (or no door configured) | as before |
+| `door_open` | door open, neighbour's window closed | the air of both rooms mixes: slower |
+| `door_slows` | like `door_open`, this window is open and the neighbour's CO2 is above the target | the neighbour's air keeps pulling the level up |
+| `through_draft` | door open, windows open in both rooms | draught: much faster |
+| `aired_via_door` | this window is closed, the door is open and a window next door is open | the room is aired indirectly (no run of its own, attribute only) |
+
+A change of the coupling during an airing (door opened, neighbour closed its window …) starts a new segment of the run, just like moving the window, and the rate measured so far is carried over, scaled to the new situation. A door that swings back within 10 seconds is ignored. The air change rate is learned **per coupling**: the closed-door model (wind, temperature difference) is only fed by runs with the door closed; runs with the door open or a draught move a factor per coupling (`regime_factor` in the learned values, defaults 0.7 and 1.8). The last run and `learned_eta_target_reached` carry the coupling, so a notification can say "door closed would be faster".
+
 Closing and reopening a window within 10 seconds (for example turning it from open to tilted) counts as a changed window position, not as the end of the airing.
 
 If a source sensor is unavailable, the trackers pause (entities become unavailable) instead of guessing.

@@ -40,6 +40,9 @@
           "name": "Name",
           "co2_entity": "CO2 sensor",
           "window_entities": "Window contacts (on = open)",
+          "door_entities": "Door(s) to the neighbouring room (on = open, optional)",
+          "neighbour_window_entities": "Window contacts in the neighbouring room (optional)",
+          "neighbour_co2_entity": "CO2 sensor in the neighbouring room (optional)",
           "indoor_temperature_entity": "Indoor temperature",
           "weather_entity": "Weather (outdoor temperature and wind)",
           "outdoor_temperature_entity": "Outdoor temperature sensor (instead of weather)",
@@ -55,7 +58,8 @@
         "data_description": {
           "presence_entity": "Someone in the room keeps adding CO2. With a tilted window the level can stay above the target; this sensor helps to detect that earlier.",
           "wled_entity": "Shows the progress as a bar while a run is going. The strip returns to what it showed before by itself. Orange: target not reachable, green: done.",
-          "wled_hide_entity": "For a strip that is off on purpose, e.g. curtains closed or nobody home. The run goes on; when the entity turns off, the bar appears where the run is now. Without an entity the bar is shown on a switched-off strip as well."
+          "wled_hide_entity": "For a strip that is off on purpose, e.g. curtains closed or nobody home. The run goes on; when the entity turns off, the bar appears where the run is now. Without an entity the bar is shown on a switched-off strip as well.",
+          "door_entities": "With the door open the air of both rooms mixes. Learned ETA then learns the air change separately (door closed / door open / draught) and shows in the \"coupling\" attribute whether the door slows airing down or the room is aired through the open door."
         }
       }
     },
@@ -78,6 +82,9 @@
           "warm_target_template": "Template returning the set temperature (for heating to a set temperature)",
           "co2_entity": "CO2 sensor",
           "window_entities": "Window contacts (on = open)",
+          "door_entities": "Door(s) to the neighbouring room (on = open, optional)",
+          "neighbour_window_entities": "Window contacts in the neighbouring room (optional)",
+          "neighbour_co2_entity": "CO2 sensor in the neighbouring room (optional)",
           "indoor_temperature_entity": "Indoor temperature",
           "weather_entity": "Weather (outdoor temperature and wind)",
           "outdoor_temperature_entity": "Outdoor temperature sensor (instead of weather)",
@@ -94,7 +101,8 @@
           "warm_target_template": "Only needed if the kettle can heat to a set temperature, e.g. {{ states('number.kettle_target_temperature') }}",
           "presence_entity": "Someone in the room keeps adding CO2. With a tilted window the level can stay above the target; this sensor helps to detect that earlier.",
           "wled_entity": "Shows the progress as a bar while a run is going. The strip returns to what it showed before by itself. Orange: target not reachable, green: done.",
-          "wled_hide_entity": "For a strip that is off on purpose, e.g. curtains closed or nobody home. The run goes on; when the entity turns off, the bar appears where the run is now. Without an entity the bar is shown on a switched-off strip as well."
+          "wled_hide_entity": "For a strip that is off on purpose, e.g. curtains closed or nobody home. The run goes on; when the entity turns off, the bar appears where the run is now. Without an entity the bar is shown on a switched-off strip as well.",
+          "door_entities": "With the door open the air of both rooms mixes. Learned ETA then learns the air change separately (door closed / door open / draught) and shows in the \"coupling\" attribute whether the door slows airing down or the room is aired through the open door."
         }
       }
     }

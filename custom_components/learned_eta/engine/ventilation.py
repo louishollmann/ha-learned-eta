@@ -10,6 +10,13 @@ Before the level starts to fall, the air change rate is estimated from the
 indoor/outdoor temperature difference (stack effect) and the wind speed:
 lambda = k * sqrt(dT + c * v^2). k and c are learned from finished runs, the
 baseline is learned per room from the lowest levels seen while airing.
+
+A door to a neighbouring room changes the physics. With the door open the air
+of both rooms mixes (bigger volume, the neighbour's CO2 leaks in) and with a
+window open in the neighbouring room as well, a draught goes through. The air
+change rate is therefore learned per "regime" (door closed / door open /
+draught) as a factor on the model above, and a change of regime starts a new
+segment of the run, just like moving the window.
 """
 
 from __future__ import annotations
@@ -25,13 +32,20 @@ PHASE_RUNNING = "running"
 PHASE_UNREACHABLE = "unreachable"
 PHASE_DONE = "done"
 
+REGIME_SEPARATE = "separate"  # no door, or the door is closed
+REGIME_DOOR = "door_open"  # door open, neighbouring window closed
+REGIME_DRAFT = "through_draft"  # door open and a window open in the neighbouring room
+REGIMES = (REGIME_SEPARATE, REGIME_DOOR, REGIME_DRAFT)
+
 DEFAULT_PARAMS: dict[str, Any] = {
     "baseline": 420.0,  # ppm the sensor shows for outdoor air
     "lag_s": 60.0,  # window open -> level starts to fall
     "k": 0.04,  # 1/min per sqrt(K)
     "c_wind": 1.0,  # K per (m/s)^2
     "occupied_rate": 3.0,  # ppm/min people add while airing (equilibrium = B + rate/lambda)
-    "runs": [],  # [{"lam": 1/min, "dT": K, "wind": m/s}]
+    "runs": [],  # [{"lam": 1/min, "dT": K, "wind": m/s, "regime": ...}]
+    # air change rate with the door open relative to the closed-door model
+    "regime_factor": {REGIME_DOOR: 0.7, REGIME_DRAFT: 1.8},
 }
 
 DECAY_START_DROP = 15.0  # ppm below the segment start = decay has started
@@ -52,6 +66,9 @@ MAX_REASONABLE_REST_S = 2 * 3600
 EQUILIBRIUM_PRIOR_WEIGHT = 0.3  # pseudo-observations pulling E to the baseline
 LAMBDA_GRID = [0.003 * (2.0 / 0.003) ** (i / 119) for i in range(120)]  # 1/min
 MAX_STORED_RUNS = 30
+# Runs from before the door coupling carry no "regime": nobody knows whether the
+# door was open. They feed the model until this many marked closed-door runs exist.
+LEGACY_RUNS_UNTIL = 8
 
 
 @dataclass
@@ -117,6 +134,7 @@ class Segment:
     decay_index: int | None = None  # index of the last high sample
     fit: Fit | None = None
     occupied: bool = False  # someone was present at any time in the segment
+    regime: str = REGIME_SEPARATE
 
     def decay_points(self) -> list[tuple[float, float]]:
         """Samples of the exponential part of the decay.
@@ -151,7 +169,7 @@ class VentilationRun:
     indoor: float | None
     outdoor: float | None
     wind: float | None
-    prior_lam: float  # 1/min
+    prior_lam: float  # 1/min, closed-door model (times the regime factor)
     last_tick: float
     occupied: bool = False
     segments: list[Segment] = field(default_factory=list)
@@ -160,6 +178,7 @@ class VentilationRun:
     reached_at: float | None = None
     estimate_at_start: float | None = None
     unreachable_since: float | None = None  # when it became "not reachable"
+    regime: str = REGIME_SEPARATE  # at the start of the run
 
 
 def run_to_dict(run: VentilationRun) -> dict[str, Any]:
@@ -181,6 +200,7 @@ def run_from_dict(data: dict[str, Any]) -> VentilationRun:
                 decay_index=seg.get("decay_index"),
                 fit=Fit(**fit) if fit else None,
                 occupied=bool(seg.get("occupied")),
+                regime=seg.get("regime") or REGIME_SEPARATE,
             )
         )
     if not segments:
@@ -200,6 +220,10 @@ class VentilationEngine:
             "runs": [],
             **(params or {}),
         }
+        self.params["regime_factor"] = {
+            **DEFAULT_PARAMS["regime_factor"],
+            **((params or {}).get("regime_factor") or {}),
+        }
         self.target_offset = target_offset
         self.run: VentilationRun | None = None
         self.smoother = ProgressSmoother()
@@ -215,13 +239,29 @@ class VentilationEngine:
     def target(self) -> float:
         return self.baseline + self.target_offset
 
-    def prior_lambda(
+    def model_lambda(
         self, indoor: float | None, outdoor: float | None, wind: float | None
     ) -> float:
+        """Air change rate with the door closed (1/min)."""
         dt = abs(indoor - outdoor) if indoor is not None and outdoor is not None else 15.0
         v = wind or 0.0
         lam = self.params["k"] * math.sqrt(dt + self.params["c_wind"] * v * v)
         return min(max(lam, 0.02), 1.0)
+
+    def factor(self, regime: str) -> float:
+        if regime == REGIME_SEPARATE:
+            return 1.0
+        return float(self.params["regime_factor"].get(regime, 1.0))
+
+    def prior_lambda(
+        self,
+        indoor: float | None,
+        outdoor: float | None,
+        wind: float | None,
+        regime: str = REGIME_SEPARATE,
+    ) -> float:
+        lam = self.model_lambda(indoor, outdoor, wind) * self.factor(regime)
+        return min(max(lam, 0.02), 2.0)
 
     # ---- run control -------------------------------------------------
     def start(
@@ -232,6 +272,7 @@ class VentilationEngine:
         outdoor: float | None = None,
         wind: float | None = None,
         occupied: bool = False,
+        regime: str = REGIME_SEPARATE,
     ) -> None:
         self.run = VentilationRun(
             started=now,
@@ -239,11 +280,14 @@ class VentilationEngine:
             indoor=indoor,
             outdoor=outdoor,
             wind=wind,
-            prior_lam=self.prior_lambda(indoor, outdoor, wind),
+            prior_lam=self.model_lambda(indoor, outdoor, wind),
             last_tick=now,
             occupied=occupied,
+            regime=regime,
         )
-        self.run.segments.append(Segment(started=now, samples=[(now, co2)], occupied=occupied))
+        self.run.segments.append(
+            Segment(started=now, samples=[(now, co2)], occupied=occupied, regime=regime)
+        )
         self.run.min_seen = co2
         self.smoother = ProgressSmoother()
         estimate = self.tick(now)
@@ -261,14 +305,29 @@ class VentilationEngine:
         self.smoother = ProgressSmoother()
         self.smoother.value = min(max(float(data.get("progress") or 0.0), 0.0), 0.99)
 
-    def window_changed(self, now: float) -> None:
+    def window_changed(self, now: float, regime: str | None = None) -> None:
         """Window position changed without closing (e.g. open -> tilted)."""
         run = self.run
         if run is None:
             return
         run.unreachable_since = None  # judge the new position afresh
         last = run.segments[-1].samples[-1]
-        run.segments.append(Segment(started=now, samples=[(now, last[1])], occupied=run.occupied))
+        run.segments.append(
+            Segment(
+                started=now,
+                samples=[(now, last[1])],
+                occupied=run.occupied,
+                regime=regime or run.segments[-1].regime,
+            )
+        )
+
+    def regime_changed(self, now: float, regime: str) -> bool:
+        """Door or neighbouring window changed the coupling to the other room."""
+        run = self.run
+        if run is None or run.segments[-1].regime == regime:
+            return False
+        self.window_changed(now, regime)
+        return True
 
     def set_occupied(self, occupied: bool) -> None:
         """Presence in the room changed."""
@@ -339,6 +398,8 @@ class VentilationEngine:
             else round(run.reached_at - run.started),
             "estimate_at_start_s": run.estimate_at_start,
             "window_changes": len(run.segments) - 1,
+            "regime": first.regime,
+            "regimes": list(dict.fromkeys(seg.regime for seg in run.segments)),
             "occupied": any(seg.occupied for seg in run.segments),
             "prior_lambda_per_min": round(run.prior_lam, 4),
             "indoor": run.indoor,
@@ -383,7 +444,12 @@ class VentilationEngine:
                 learned.append("baseline")
         # how much CO2 people add: equilibrium excess * air change rate
         for seg in run.segments:
-            if seg.occupied and seg.fit and seg.fit.n >= MIN_SAMPLES_UNREACHABLE:
+            if (
+                seg.occupied
+                and seg.regime == REGIME_SEPARATE
+                and seg.fit
+                and seg.fit.n >= MIN_SAMPLES_UNREACHABLE
+            ):
                 tail = [c for _, c in seg.samples[-4:]]
                 if max(tail) - min(tail) <= 25:  # close to its equilibrium
                     observed = max(seg.fit.equilibrium - self.baseline, 0.0) * seg.fit.lam
@@ -408,21 +474,41 @@ class VentilationEngine:
                     if run.indoor is None or run.outdoor is None
                     else round(abs(run.indoor - run.outdoor), 1),
                     "wind": None if run.wind is None else round(run.wind, 2),
+                    "regime": run.segments[0].regime,
                 }
             )
-            self.params["runs"] = runs[-MAX_STORED_RUNS:]
+            runs = self._without_legacy(runs)
+            # keep the latest runs of every regime
+            kept: list[dict[str, Any]] = []
+            for regime in REGIMES:
+                kept += [r for r in runs if r.get("regime", REGIME_SEPARATE) == regime][
+                    -MAX_STORED_RUNS:
+                ]
+            self.params["runs"] = kept
             self._refit_prior()
             learned.append("air_change")
         summary["learned"] = learned
 
     def _refit_prior(self) -> None:
-        runs = [
+        usable = [
             r
-            for r in self.params["runs"]
+            for r in self._without_legacy(self.params["runs"])
             if r.get("lam") and r.get("dT") is not None and r.get("wind") is not None
         ]
-        if not runs:
-            return
+        runs = [r for r in usable if r.get("regime", REGIME_SEPARATE) == REGIME_SEPARATE]
+        if runs:
+            self._refit_model(runs)
+        self._refit_factors(usable)
+
+    @staticmethod
+    def _without_legacy(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Drop runs without a marked regime once enough marked closed-door runs exist."""
+        marked = [r for r in runs if r.get("regime") == REGIME_SEPARATE]
+        if len(marked) < LEGACY_RUNS_UNTIL:
+            return runs
+        return [r for r in runs if "regime" in r]
+
+    def _refit_model(self, runs: list[dict[str, Any]]) -> None:
         candidates = [self.params["c_wind"]]
         if len(runs) >= 5 and max(r["wind"] for r in runs) - min(r["wind"] for r in runs) > 2:
             candidates = [0.0, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0]
@@ -443,6 +529,30 @@ class VentilationEngine:
             math.exp(weight * math.log(k) + (1 - weight) * math.log(DEFAULT_PARAMS["k"])), 5
         )
         self.params["c_wind"] = c
+
+    def _refit_factors(self, usable: list[dict[str, Any]]) -> None:
+        """Air change rate with the door open relative to the closed-door model."""
+        factors = dict(self.params["regime_factor"])
+        for regime in (REGIME_DOOR, REGIME_DRAFT):
+            runs = [r for r in usable if r.get("regime") == regime]
+            if not runs:
+                continue
+            logs = [
+                math.log(
+                    r["lam"]
+                    / (
+                        self.params["k"]
+                        * math.sqrt(max(r["dT"], 0.5) + self.params["c_wind"] * r["wind"] ** 2)
+                    )
+                )
+                for r in runs
+            ]
+            mean = sum(logs) / len(logs)
+            weight = len(runs) / (len(runs) + 2.0)
+            default = DEFAULT_PARAMS["regime_factor"][regime]
+            value = math.exp(weight * mean + (1 - weight) * math.log(default))
+            factors[regime] = round(min(max(value, 0.2), 5.0), 3)
+        self.params["regime_factor"] = factors
 
     def _remaining(self, now: float) -> tuple[float | None, str]:
         """Estimate with a hysteresis for "not reachable"."""
@@ -488,14 +598,19 @@ class VentilationEngine:
         current = seg.samples[-1][1]
         if run.reached_at is not None or current <= target:
             return 0.0, PHASE_DONE
-        prior = run.prior_lam * CAUTION
-        earlier = [s.fit for s in run.segments[:-1] if s.fit]
+        prior = min(max(run.prior_lam * self.factor(seg.regime), 0.02), 2.0) * CAUTION
+        earlier = [(s.fit, s.regime) for s in run.segments[:-1] if s.fit]
         if earlier and seg.decay_index is None:
-            prior = earlier[-1].lam
+            # carry the measured rate over, corrected for a different coupling
+            last_fit, last_regime = earlier[-1]
+            prior = last_fit.lam * self.factor(seg.regime) / self.factor(last_regime)
         baseline = self.baseline
         fit = seg.fit
         occupied_rate = self.params["occupied_rate"] if seg.occupied else 0.0
-        self.details = {"prior_lambda_per_min": round(run.prior_lam, 4)}
+        self.details = {
+            "prior_lambda_per_min": round(run.prior_lam * self.factor(seg.regime), 4),
+            "regime": seg.regime,
+        }
         if fit is None:
             expected = min(baseline + occupied_rate / prior, target - 20.0)
             lag = 0.0

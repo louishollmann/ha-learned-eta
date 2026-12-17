@@ -27,10 +27,13 @@ from .const import (
     CONF_BOIL_TARGET,
     CONF_CO2_ENTITY,
     CONF_DONE_STATES,
+    CONF_DOOR_ENTITIES,
     CONF_IGNORE_FROM_STATES,
     CONF_INDOOR_TEMPERATURE_ENTITY,
     CONF_INITIAL_BASELINE,
     CONF_KIND,
+    CONF_NEIGHBOUR_CO2_ENTITY,
+    CONF_NEIGHBOUR_WINDOW_ENTITIES,
     CONF_OUTDOOR_TEMPERATURE_ENTITY,
     CONF_PRESENCE_ENTITY,
     CONF_STATUS_ENTITY,
@@ -119,6 +122,15 @@ def ventilation_schema(d: dict[str, Any]) -> vol.Schema:
                 CONF_WINDOW_ENTITIES, default=d.get(CONF_WINDOW_ENTITIES, vol.UNDEFINED)
             ): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="binary_sensor", multiple=True)
+            ),
+            _opt(CONF_DOOR_ENTITIES, d): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="binary_sensor", multiple=True)
+            ),
+            _opt(CONF_NEIGHBOUR_WINDOW_ENTITIES, d): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="binary_sensor", multiple=True)
+            ),
+            _opt(CONF_NEIGHBOUR_CO2_ENTITY, d): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor", device_class="carbon_dioxide")
             ),
             _opt(CONF_INDOOR_TEMPERATURE_ENTITY, d): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="sensor", device_class="temperature")

@@ -54,9 +54,12 @@ from .const import (
     CONF_BOIL_TARGET,
     CONF_CO2_ENTITY,
     CONF_DONE_STATES,
+    CONF_DOOR_ENTITIES,
     CONF_IGNORE_FROM_STATES,
     CONF_INDOOR_TEMPERATURE_ENTITY,
     CONF_INITIAL_BASELINE,
+    CONF_NEIGHBOUR_CO2_ENTITY,
+    CONF_NEIGHBOUR_WINDOW_ENTITIES,
     CONF_OUTDOOR_TEMPERATURE_ENTITY,
     CONF_PRESENCE_ENTITY,
     CONF_STATUS_ENTITY,
@@ -90,7 +93,13 @@ from .const import (
 )
 from .engine.common import Estimate
 from .engine.kettle import DEFAULT_PARAMS as KETTLE_DEFAULTS, KettleEngine
-from .engine.ventilation import DEFAULT_PARAMS as VENTILATION_DEFAULTS, VentilationEngine
+from .engine.ventilation import (
+    DEFAULT_PARAMS as VENTILATION_DEFAULTS,
+    REGIME_DOOR,
+    REGIME_DRAFT,
+    REGIME_SEPARATE,
+    VentilationEngine,
+)
 from .wled import WledDisplay, async_get_display
 
 _LOGGER = logging.getLogger(__name__)
@@ -213,6 +222,17 @@ class BaseTracker:
             if isinstance(default, list):
                 if isinstance(value, list):
                     out[key] = [v for v in value if isinstance(v, dict)][-MAX_STORED_RUNS:]
+                continue
+            if isinstance(default, dict):
+                if isinstance(value, dict):
+                    out[key] = {
+                        k: float(v)
+                        for k, v in value.items()
+                        if k in default
+                        and isinstance(v, (int, float))
+                        and math.isfinite(v)
+                        and 0.2 <= v <= 5.0
+                    }
                 continue
             try:
                 number = float(value)
@@ -508,10 +528,15 @@ class VentilationTracker(BaseTracker):
         self.outdoor_entity: str | None = o.get(CONF_OUTDOOR_TEMPERATURE_ENTITY)
         self.wind_entity: str | None = o.get(CONF_WIND_SPEED_ENTITY)
         self.presence_entity: str | None = o.get(CONF_PRESENCE_ENTITY)
+        # the room next door, connected by a door
+        self.doors: list[str] = list(o.get(CONF_DOOR_ENTITIES) or [])
+        self.neighbour_windows: list[str] = list(o.get(CONF_NEIGHBOUR_WINDOW_ENTITIES) or [])
+        self.neighbour_co2_entity: str | None = o.get(CONF_NEIGHBOUR_CO2_ENTITY)
         self.target_offset = float(o.get(CONF_TARGET_OFFSET) or DEFAULT_TARGET_OFFSET)
         self.initial_baseline = float(o.get(CONF_INITIAL_BASELINE) or DEFAULT_INITIAL_BASELINE)
         self.engine = VentilationEngine({"baseline": self.initial_baseline}, self.target_offset)
         self._close_unsub: CALLBACK_TYPE | None = None
+        self._coupling_unsub: CALLBACK_TYPE | None = None
         self._co2_bad_since: float | None = None
         self._reached_fired = False
 
@@ -535,10 +560,13 @@ class VentilationTracker(BaseTracker):
         )
         if self.presence_entity:
             self._track([self.presence_entity], self._on_presence)
+        if self.doors:
+            self._track([*self.doors, *self.neighbour_windows], self._on_coupling)
 
     async def async_unload(self) -> None:
         await super().async_unload()
         self._cancel_close()
+        self._cancel_coupling()
 
     def _initial_check(self) -> None:
         self._update_available()
@@ -584,6 +612,7 @@ class VentilationTracker(BaseTracker):
         if (value := _float(state)) is not None and state is not None:
             self.engine.on_co2(max(_ts(state), self.engine.run.segments[-1].samples[-1][0]), value)
         self.engine.set_occupied(self._occupied() or self.engine.run.occupied)
+        self.engine.regime_changed(now, self._regime())
         _LOGGER.info("%s: continuing the airing from before the restart", self.entry.title)
         self.estimate = self.engine.tick(now)
         self._start_ticking()
@@ -602,6 +631,8 @@ class VentilationTracker(BaseTracker):
         if self.engine.run is not None:
             out.update(self.engine.details)
             out["occupied"] = self.engine.run.occupied
+        if self.doors:
+            out["coupling"] = self._coupling()
         return out
 
     # ---- inputs ------------------------------------------------------
@@ -624,6 +655,47 @@ class VentilationTracker(BaseTracker):
             return False
         state = self.hass.states.get(self.presence_entity)
         return state is not None and state.state == STATE_ON
+
+    def _door_open(self) -> bool:
+        return any(
+            (s := self.hass.states.get(e)) is not None and s.state == STATE_ON for e in self.doors
+        )
+
+    def _neighbour_window_open(self) -> bool:
+        return any(
+            (s := self.hass.states.get(e)) is not None and s.state == STATE_ON
+            for e in self.neighbour_windows
+        )
+
+    def _neighbour_co2(self) -> float | None:
+        if not self.neighbour_co2_entity:
+            return None
+        return _float(self.hass.states.get(self.neighbour_co2_entity))
+
+    def _regime(self) -> str:
+        """How the room is coupled to the one next door right now."""
+        if not self._door_open():
+            return REGIME_SEPARATE
+        return REGIME_DRAFT if self._neighbour_window_open() else REGIME_DOOR
+
+    def _coupling(self) -> str:
+        """For humans: what the door does at the moment.
+
+        separate: door closed; door_open: open, nothing special; through_draft:
+        door and both windows open; door_slows: door open, the neighbour's air is
+        worse than the target and its window is closed; aired_via_door: this
+        window is closed but the neighbour is being aired through the open door.
+        """
+        regime = self._regime()
+        if regime == REGIME_SEPARATE:
+            return "separate"
+        own_open = self._any_open()
+        if regime == REGIME_DRAFT:
+            return "through_draft" if own_open else "aired_via_door"
+        neighbour = self._neighbour_co2()
+        if own_open and neighbour is not None and neighbour > self.engine.target:
+            return "door_slows"
+        return "door_open"
 
     def _outdoor_and_wind(self) -> tuple[float | None, float | None]:
         outdoor = wind = None
@@ -681,11 +753,11 @@ class VentilationTracker(BaseTracker):
             # closed and opened again within seconds: window was moved
             # (e.g. from wide open to tilted)
             self._cancel_close()
-            self.engine.window_changed(now)
+            self.engine.window_changed(now, self._regime())
         elif is_open and running:
             new = event.data["new_state"]
             if new is not None and new.state == STATE_ON:
-                self.engine.window_changed(now)  # another window opened
+                self.engine.window_changed(now, self._regime())  # another window opened
         elif not is_open and running and self._close_unsub is None:
             self._close_unsub = async_call_later(
                 self.hass, WINDOW_CLOSE_DEBOUNCE_SECONDS, self._closed
@@ -696,6 +768,31 @@ class VentilationTracker(BaseTracker):
         if self._close_unsub is not None:
             self._close_unsub()
             self._close_unsub = None
+
+    @callback
+    def _on_coupling(self, event: Event[EventStateChangedData]) -> None:
+        """Door or a window next door changed."""
+        self._push()
+        if self.engine.run is None:
+            return
+        # a door that swings back within seconds is no new situation
+        self._cancel_coupling()
+        self._coupling_unsub = async_call_later(
+            self.hass, WINDOW_CLOSE_DEBOUNCE_SECONDS, self._coupling_settled
+        )
+
+    @callback
+    def _coupling_settled(self, _now: Any) -> None:
+        self._coupling_unsub = None
+        if self.engine.run is None:
+            return
+        if self.engine.regime_changed(dt_util.utcnow().timestamp(), self._regime()):
+            self._push()
+
+    def _cancel_coupling(self) -> None:
+        if self._coupling_unsub is not None:
+            self._coupling_unsub()
+            self._coupling_unsub = None
 
     @callback
     def _closed(self, _now: Any) -> None:
@@ -714,7 +811,7 @@ class VentilationTracker(BaseTracker):
             indoor = self._temp_c(st, _float(st))
         outdoor, wind = self._outdoor_and_wind()
         self._reached_fired = False
-        self.engine.start(now, co2, indoor, outdoor, wind, self._occupied())
+        self.engine.start(now, co2, indoor, outdoor, wind, self._occupied(), self._regime())
         self.estimate = self.engine.last_estimate
         self._start_ticking()
 
@@ -764,6 +861,7 @@ class VentilationTracker(BaseTracker):
                     "name": self.entry.title,
                     "kind": self.kind,
                     "duration_s": round(now - run.started) if run else None,
+                    "coupling": self._coupling() if self.doors else None,
                 },
             )
         self._save_active_soon(now)
@@ -772,6 +870,7 @@ class VentilationTracker(BaseTracker):
     def _end(self, now: float, reason: str, learn: bool = True) -> None:
         self._stop_ticking()
         self._cancel_close()
+        self._cancel_coupling()
         self._active_saved_at = 0.0
         if learn:
             summary = self.engine.finish(now)

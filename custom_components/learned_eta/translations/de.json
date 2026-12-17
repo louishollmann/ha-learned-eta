@@ -40,6 +40,9 @@
           "name": "Name",
           "co2_entity": "CO2-Sensor",
           "window_entities": "Fensterkontakte (an = offen)",
+          "door_entities": "Tür(en) zum Nachbarraum (an = offen, optional)",
+          "neighbour_window_entities": "Fensterkontakte im Nachbarraum (optional)",
+          "neighbour_co2_entity": "CO2-Sensor im Nachbarraum (optional)",
           "indoor_temperature_entity": "Innentemperatur",
           "weather_entity": "Wetter (Außentemperatur und Wind)",
           "outdoor_temperature_entity": "Außentemperatur-Sensor (statt Wetter)",
@@ -55,7 +58,8 @@
         "data_description": {
           "presence_entity": "Wer im Raum ist, atmet weiter CO2 aus. Bei gekipptem Fenster bleibt der Wert dann über dem Ziel; der Sensor hilft, das früher zu erkennen.",
           "wled_entity": "Zeigt den Fortschritt als Balken, solange ein Lauf läuft. Danach zeigt der Streifen von selbst wieder, was er vorher zeigte. Orange: Ziel nicht erreichbar, grün: fertig.",
-          "wled_hide_entity": "Für einen absichtlich ausgeschalteten Streifen, z. B. Vorhang zu oder niemand zu Hause. Der Lauf geht weiter; wird die Entität aus, erscheint der Balken dort, wo der Lauf gerade steht. Ohne Entität wird der Balken auch auf einem ausgeschalteten Streifen gezeigt."
+          "wled_hide_entity": "Für einen absichtlich ausgeschalteten Streifen, z. B. Vorhang zu oder niemand zu Hause. Der Lauf geht weiter; wird die Entität aus, erscheint der Balken dort, wo der Lauf gerade steht. Ohne Entität wird der Balken auch auf einem ausgeschalteten Streifen gezeigt.",
+          "door_entities": "Mit offener Tür mischt sich die Luft beider Räume. Learned ETA lernt den Luftwechsel dann getrennt (Tür zu / Tür offen / Durchzug) und zeigt im Attribut „coupling“, ob die Tür das Lüften bremst oder der Raum über die Tür mitgelüftet wird."
         }
       }
     },
@@ -78,6 +82,9 @@
           "warm_target_template": "Template mit der eingestellten Temperatur (für Erwärmen)",
           "co2_entity": "CO2-Sensor",
           "window_entities": "Fensterkontakte (an = offen)",
+          "door_entities": "Tür(en) zum Nachbarraum (an = offen, optional)",
+          "neighbour_window_entities": "Fensterkontakte im Nachbarraum (optional)",
+          "neighbour_co2_entity": "CO2-Sensor im Nachbarraum (optional)",
           "indoor_temperature_entity": "Innentemperatur",
           "weather_entity": "Wetter (Außentemperatur und Wind)",
           "outdoor_temperature_entity": "Außentemperatur-Sensor (statt Wetter)",
@@ -94,7 +101,8 @@
           "warm_target_template": "Nur nötig, wenn der Wasserkocher auf eine eingestellte Temperatur erwärmen kann, z. B. {{ states('number.wasserkocher_zieltemperatur') }}",
           "presence_entity": "Wer im Raum ist, atmet weiter CO2 aus. Bei gekipptem Fenster bleibt der Wert dann über dem Ziel; der Sensor hilft, das früher zu erkennen.",
           "wled_entity": "Zeigt den Fortschritt als Balken, solange ein Lauf läuft. Danach zeigt der Streifen von selbst wieder, was er vorher zeigte. Orange: Ziel nicht erreichbar, grün: fertig.",
-          "wled_hide_entity": "Für einen absichtlich ausgeschalteten Streifen, z. B. Vorhang zu oder niemand zu Hause. Der Lauf geht weiter; wird die Entität aus, erscheint der Balken dort, wo der Lauf gerade steht. Ohne Entität wird der Balken auch auf einem ausgeschalteten Streifen gezeigt."
+          "wled_hide_entity": "Für einen absichtlich ausgeschalteten Streifen, z. B. Vorhang zu oder niemand zu Hause. Der Lauf geht weiter; wird die Entität aus, erscheint der Balken dort, wo der Lauf gerade steht. Ohne Entität wird der Balken auch auf einem ausgeschalteten Streifen gezeigt.",
+          "door_entities": "Mit offener Tür mischt sich die Luft beider Räume. Learned ETA lernt den Luftwechsel dann getrennt (Tür zu / Tür offen / Durchzug) und zeigt im Attribut „coupling“, ob die Tür das Lüften bremst oder der Raum über die Tür mitgelüftet wird."
         }
       }
     }

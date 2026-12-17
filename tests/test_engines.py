@@ -10,7 +10,12 @@ import pytest
 
 from custom_components.learned_eta.engine.common import ProgressSmoother
 from custom_components.learned_eta.engine.kettle import KettleEngine
-from custom_components.learned_eta.engine.ventilation import VentilationEngine
+from custom_components.learned_eta.engine.ventilation import (
+    REGIME_DOOR,
+    REGIME_DRAFT,
+    REGIME_SEPARATE,
+    VentilationEngine,
+)
 
 from .replay import first_reach, load, replay_kettle, replay_ventilation
 
@@ -214,3 +219,106 @@ def test_ventilation_run_survives_a_snapshot() -> None:
     end = run["co2"][-1][0] + 5
     assert engine.tick(end) == copy.tick(end)
     assert copy.finish(end)["reached_target"]
+
+
+def _feed(engine: VentilationEngine, run: dict, regime: str) -> dict:
+    engine.start(
+        0.0, run["start_co2"], run["indoor"], run["outdoor"], run["wind_kmh"] / 3.6, regime=regime
+    )
+    for t, v in run["co2"]:
+        engine.on_co2(t, v)
+        engine.tick(t)
+    return engine.finish(run["end_s"])
+
+
+def test_open_door_changes_the_prior_air_change_rate() -> None:
+    engine = VentilationEngine({"baseline": 395.0})
+    rates = {}
+    for regime in (REGIME_SEPARATE, REGIME_DOOR, REGIME_DRAFT):
+        engine.start(0.0, 800, 21.0, 5.0, 2.0, regime=regime)
+        rates[regime] = engine.details["prior_lambda_per_min"]
+        engine.finish(1.0)
+    assert rates[REGIME_DOOR] < rates[REGIME_SEPARATE] < rates[REGIME_DRAFT]
+
+
+def test_regime_change_starts_a_new_segment_and_rescales_the_rate() -> None:
+    run = VENT["wide_open_windy"]
+    engine = VentilationEngine({"baseline": 395.0})
+    engine.start(0.0, run["start_co2"], run["indoor"], run["outdoor"], 3.0, regime=REGIME_DOOR)
+    for t, v in run["co2"][:10]:
+        engine.on_co2(t, v)
+    fit = engine.run.segments[-1].fit
+    assert fit is not None
+    stamp = run["co2"][9][0]
+    assert not engine.regime_changed(stamp, REGIME_DOOR)  # nothing new
+    assert engine.regime_changed(stamp, REGIME_DRAFT)
+    assert len(engine.run.segments) == 2
+    engine.tick(stamp + 1)
+    # until the new segment has its own fit, the measured rate is carried over, scaled
+    expected = fit.lam * engine.factor(REGIME_DRAFT) / engine.factor(REGIME_DOOR)
+    assert engine.details["prior_lambda_per_min"] == pytest.approx(
+        min(max(engine.run.prior_lam * engine.factor(REGIME_DRAFT), 0.02), 2.0), rel=0.01
+    )
+    summary = engine.finish(stamp + 2)
+    assert summary["regimes"] == [REGIME_DOOR, REGIME_DRAFT]
+    assert expected > fit.lam
+
+
+def test_air_change_is_learned_per_regime() -> None:
+    run = VENT["wide_open_windy"]
+    engine = VentilationEngine({"baseline": 395.0})
+    k_before = engine.params["k"]
+    summary = _feed(engine, run, REGIME_DRAFT)
+    assert summary["regime"] == REGIME_DRAFT
+    assert "air_change" in summary["learned"]
+    # a run with the door open must not move the closed-door model ...
+    assert engine.params["k"] == k_before
+    # ... but the factor of that regime moves towards what was measured
+    assert engine.params["regime_factor"][REGIME_DRAFT] != 1.8
+    assert engine.params["regime_factor"][REGIME_DOOR] == 0.7
+    assert engine.params["runs"][-1]["regime"] == REGIME_DRAFT
+
+
+def test_closed_door_runs_still_learn_the_model() -> None:
+    engine = VentilationEngine({"baseline": 395.0})
+    summary = _feed(engine, VENT["wide_open_windy"], REGIME_SEPARATE)
+    assert "air_change" in summary["learned"]
+    assert engine.params["k"] != 0.04
+    assert engine.params["regime_factor"] == {REGIME_DOOR: 0.7, REGIME_DRAFT: 1.8}
+
+
+def test_regime_survives_a_snapshot() -> None:
+    run = VENT["wide_open_windy"]
+    engine = VentilationEngine({"baseline": 395.0})
+    engine.start(0.0, run["start_co2"], run["indoor"], run["outdoor"], 3.0, regime=REGIME_DOOR)
+    engine.on_co2(30, run["co2"][0][1])
+    engine.regime_changed(40.0, REGIME_DRAFT)
+    saved = json.loads(json.dumps(engine.snapshot()))
+    copy = VentilationEngine({"baseline": 395.0})
+    copy.restore(saved)
+    assert [seg.regime for seg in copy.run.segments] == [REGIME_DOOR, REGIME_DRAFT]
+
+
+def test_old_snapshot_without_regimes_still_loads() -> None:
+    engine = VentilationEngine({"baseline": 395.0})
+    engine.start(0.0, 800, 21.0, 5.0, 2.0)
+    saved = json.loads(json.dumps(engine.snapshot()))
+    saved["run"].pop("regime")
+    for seg in saved["run"]["segments"]:
+        seg.pop("regime")
+    copy = VentilationEngine({"baseline": 395.0})
+    copy.restore(saved)
+    assert copy.run.segments[0].regime == REGIME_SEPARATE
+
+
+def test_old_runs_without_regime_drop_out_once_enough_marked_runs_exist() -> None:
+    legacy = [{"lam": 0.5, "dT": 15.0, "wind": 2.0} for _ in range(10)]
+    engine = VentilationEngine({"baseline": 395.0, "runs": list(legacy)})
+    run = VENT["wide_open_windy"]
+    for _ in range(7):
+        engine.params["runs"].append(
+            {"lam": 0.16, "dT": 15.0, "wind": 2.0, "regime": REGIME_SEPARATE}
+        )
+    _feed(engine, run, REGIME_SEPARATE)  # the eighth marked run
+    assert all("regime" in r for r in engine.params["runs"])
+    assert engine.params["k"] < 0.1  # the legacy rate of 0.5 no longer pulls it up

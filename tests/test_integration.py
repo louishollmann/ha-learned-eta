@@ -437,3 +437,83 @@ async def test_running_airing_is_saved_on_shutdown(
     saved = hass_storage[f"{DOMAIN}.{entry.entry_id}"]["data"]["active"]
     assert saved["run"]["segments"][0]["samples"]
     assert saved["saved_at"] > saved["run"]["started"]
+
+
+async def test_ventilation_follows_door_and_neighbour(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    hass.states.async_set("binary_sensor.window", "off")
+    hass.states.async_set("binary_sensor.door", "off")
+    hass.states.async_set("binary_sensor.next_window", "off")
+    hass.states.async_set("sensor.co2", "800")
+    hass.states.async_set("sensor.next_co2", "900")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Bedroom",
+        data={"kind": "ventilation"},
+        options={
+            "co2_entity": "sensor.co2",
+            "window_entities": ["binary_sensor.window"],
+            "door_entities": ["binary_sensor.door"],
+            "neighbour_window_entities": ["binary_sensor.next_window"],
+            "neighbour_co2_entity": "sensor.next_co2",
+            "target_offset": 50,
+            "initial_baseline": 395,
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    phase_id = er.async_get(hass).async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_phase")
+    reached = async_capture_events(hass, f"{DOMAIN}_target_reached")
+    tracker = entry.runtime_data
+
+    def coupling() -> str:
+        return hass.states.get(phase_id).attributes["coupling"]
+
+    async def settle(seconds: float = 15) -> None:
+        freezer.tick(timedelta(seconds=seconds))
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+
+    assert coupling() == "separate"
+    hass.states.async_set("binary_sensor.door", "on")
+    await hass.async_block_till_done()
+    assert coupling() == "door_open"
+
+    # the neighbour is aired, this room is not: no run of its own, only the attribute
+    hass.states.async_set("binary_sensor.next_window", "on")
+    await hass.async_block_till_done()
+    assert coupling() == "aired_via_door"
+    assert hass.states.get(phase_id).state == "idle"
+    assert tracker.engine.run is None
+
+    # own window opens as well: draught
+    hass.states.async_set("binary_sensor.window", "on")
+    await hass.async_block_till_done()
+    assert coupling() == "through_draft"
+    assert tracker.engine.run.segments[0].regime == "through_draft"
+
+    # a door that swings shut and open again within seconds is nothing new
+    hass.states.async_set("binary_sensor.door", "off")
+    await hass.async_block_till_done()
+    await settle(3)
+    hass.states.async_set("binary_sensor.door", "on")
+    await hass.async_block_till_done()
+    await settle()
+    assert len(tracker.engine.run.segments) == 1
+
+    # the neighbour closes its window: the door only slows things down now
+    hass.states.async_set("binary_sensor.next_window", "off")
+    await hass.async_block_till_done()
+    await settle()
+    assert coupling() == "door_slows"
+    assert [s.regime for s in tracker.engine.run.segments] == ["through_draft", "door_open"]
+    assert hass.states.get(phase_id).attributes["regime"] == "door_open"
+
+    hass.states.async_set("binary_sensor.door", "off")
+    await hass.async_block_till_done()
+    await settle()
+    assert coupling() == "separate"
+    assert tracker.engine.run.segments[-1].regime == "separate"
+    assert reached == []
