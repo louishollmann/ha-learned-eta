@@ -26,6 +26,7 @@ import math
 from typing import Any
 
 from .common import Estimate, ProgressSmoother, ema
+from .curves import fit_factor, fit_model
 
 PHASE_WAITING = "waiting"
 PHASE_RUNNING = "running"
@@ -46,7 +47,16 @@ DEFAULT_PARAMS: dict[str, Any] = {
     "runs": [],  # [{"lam": 1/min, "dT": K, "wind": m/s, "regime": ...}]
     # air change rate with the door open relative to the closed-door model
     "regime_factor": {REGIME_DOOR: 0.7, REGIME_DRAFT: 1.8},
+    # decay curves of the latest runs (CO2 + the inputs that went with it), the
+    # model is fitted to these once there are enough of them
+    "curves": [],
 }
+CURVES_MIN = 5  # closed-door curves before the model is fitted to curves instead of run values
+INPUT_STEP = {
+    "indoor": 0.1,
+    "outdoor": 0.1,
+    "wind": 0.1,
+}  # changes smaller than this are not logged
 
 DECAY_START_DROP = 15.0  # ppm below the segment start = decay has started
 CAUTION = 0.9  # assume slightly slower air change until measured
@@ -144,6 +154,14 @@ class Segment:
         at the steepest drop seen so far; until the drop stops getting
         steeper there are too few points and the prior is used.
         """
+        part = self.decay_samples()
+        if not part:
+            return []
+        t0 = part[0][0]
+        return [((t - t0) / 60.0, c) for t, c in part]
+
+    def decay_samples(self) -> list[tuple[float, float]]:
+        """The same samples with absolute times."""
         if self.decay_index is None:
             return []
         part = self.samples[self.decay_index :]
@@ -155,9 +173,7 @@ class Segment:
             slope = (c1 - c2) / (t2 - t1)
             if slope > steepest:
                 steepest, start = slope, i - 1
-        part = part[start:]
-        t0 = part[0][0]
-        return [((t - t0) / 60.0, c) for t, c in part]
+        return part[start:]
 
 
 @dataclass
@@ -179,6 +195,8 @@ class VentilationRun:
     estimate_at_start: float | None = None
     unreachable_since: float | None = None  # when it became "not reachable"
     regime: str = REGIME_SEPARATE  # at the start of the run
+    # [time, indoor, outdoor, wind] whenever one of them changed (None = unknown)
+    inputs: list[list[float | None]] = field(default_factory=list)
 
 
 def run_to_dict(run: VentilationRun) -> dict[str, Any]:
@@ -218,6 +236,7 @@ class VentilationEngine:
         self.params: dict[str, Any] = {
             **DEFAULT_PARAMS,
             "runs": [],
+            "curves": [],
             **(params or {}),
         }
         self.params["regime_factor"] = {
@@ -289,6 +308,7 @@ class VentilationEngine:
             Segment(started=now, samples=[(now, co2)], occupied=occupied, regime=regime)
         )
         self.run.min_seen = co2
+        self.run.inputs = [[now, indoor, outdoor, wind]]
         self.smoother = ProgressSmoother()
         estimate = self.tick(now)
         self.run.estimate_at_start = estimate.remaining
@@ -328,6 +348,25 @@ class VentilationEngine:
             return False
         self.window_changed(now, regime)
         return True
+
+    def set_inputs(
+        self, now: float, indoor: float | None, outdoor: float | None, wind: float | None
+    ) -> None:
+        """Log indoor/outdoor temperature and wind whenever one of them changes."""
+        run = self.run
+        if run is None:
+            return
+        last = run.inputs[-1] if run.inputs else [None, None, None, None]
+        new = [indoor, outdoor, wind]
+        # an unknown value keeps the last known one instead of erasing it
+        new = [n if n is not None else old for n, old in zip(new, last[1:])]
+        changed = any(
+            (n is None) != (old is None)
+            or (n is not None and old is not None and abs(n - old) >= step)
+            for n, old, step in zip(new, last[1:], INPUT_STEP.values())
+        )
+        if changed or not run.inputs:
+            run.inputs.append([now, *[None if v is None else round(v, 2) for v in new]])
 
     def set_occupied(self, occupied: bool) -> None:
         """Presence in the room changed."""
@@ -414,8 +453,54 @@ class VentilationEngine:
             summary["last_lambda_per_min"] = round(last.fit.lam, 4)
             summary["last_equilibrium"] = round(last.fit.equilibrium)
 
+        summary.update(self._input_summary(run, now))
         self._learn(run, summary)
         return summary
+
+    @staticmethod
+    def _input_summary(run: VentilationRun, now: float) -> dict[str, Any]:
+        """Time-weighted means and the maximum of what was logged, and the series."""
+        rows = run.inputs
+        if not rows:
+            return {}
+        out: dict[str, Any] = {
+            "inputs": [[round(r[0] - run.started), *r[1:]] for r in rows[-120:]],
+        }
+        for index, name in ((1, "indoor"), (2, "outdoor"), (3, "wind")):
+            total = weight = 0.0
+            values = []
+            for row, nxt in zip(rows, [*rows[1:], [now]]):
+                if row[index] is None:
+                    continue
+                span = max(nxt[0] - row[0], 0.0)
+                total += row[index] * span
+                weight += span
+                values.append(row[index])
+            if values:
+                out[f"{name}_mean"] = round(total / weight if weight else values[0], 2)
+                if name == "wind":
+                    out["wind_max"] = round(max(values), 2)
+        return out
+
+    def _curve_of(self, run: VentilationRun) -> dict[str, Any] | None:
+        """The exponential part of the first segment with the inputs that went with it."""
+        seg = run.segments[0]
+        fit = seg.fit
+        part = seg.decay_samples()
+        if fit is None or len(part) < 3 or not run.inputs:
+            return None
+        t0, t_end = part[0][0], part[-1][0]
+        before = [r for r in run.inputs if r[0] <= t0]
+        inside = [r for r in run.inputs if t0 < r[0] <= t_end]
+        first = before[-1] if before else run.inputs[0]
+        inputs = [[0, *first[1:]]] + [[round(r[0] - t0), *r[1:]] for r in inside]
+        return {
+            "regime": seg.regime,
+            "eq": round(fit.equilibrium, 1),
+            "occ": seg.occupied,
+            "co2": [[round(t - t0), c] for t, c in part],
+            "inputs": inputs,
+        }
 
     # ---- internals ---------------------------------------------------
     def _learn(self, run: VentilationRun, summary: dict[str, Any]) -> None:
@@ -477,6 +562,14 @@ class VentilationEngine:
                     "regime": run.segments[0].regime,
                 }
             )
+            curve = self._curve_of(run)
+            if curve is not None:
+                curves = [*self.params.get("curves", []), curve]
+                self.params["curves"] = [
+                    cv
+                    for regime in REGIMES
+                    for cv in [x for x in curves if x.get("regime") == regime][-MAX_STORED_RUNS:]
+                ]
             runs = self._without_legacy(runs)
             # keep the latest runs of every regime
             kept: list[dict[str, Any]] = []
@@ -496,9 +589,41 @@ class VentilationEngine:
             if r.get("lam") and r.get("dT") is not None and r.get("wind") is not None
         ]
         runs = [r for r in usable if r.get("regime", REGIME_SEPARATE) == REGIME_SEPARATE]
+        curves = self.params.get("curves", [])
+        closed = [cv for cv in curves if cv.get("regime") == REGIME_SEPARATE]
+        if len(closed) >= CURVES_MIN and self._refit_from_curves(curves, closed):
+            return
         if runs:
             self._refit_model(runs)
         self._refit_factors(usable)
+
+    def _refit_from_curves(
+        self, curves: list[dict[str, Any]], closed: list[dict[str, Any]]
+    ) -> bool:
+        """Fit k, c and the coupling factors to the recorded curves."""
+        fitted = fit_model(closed, self.baseline, self.params["c_wind"])
+        if fitted is None:
+            return False
+        k, c, n = fitted
+        # shrink towards the defaults while there are only a few curves
+        weight = n / (n + 2.0)
+        k = math.exp(weight * math.log(k) + (1 - weight) * math.log(DEFAULT_PARAMS["k"]))
+        self.params["k"] = round(k, 5)
+        self.params["c_wind"] = c
+        factors = dict(self.params["regime_factor"])
+        for regime in (REGIME_DOOR, REGIME_DRAFT):
+            found = fit_factor(
+                [cv for cv in curves if cv.get("regime") == regime], self.baseline, k, c
+            )
+            if found is None:
+                continue
+            value, count = found
+            w = count / (count + 2.0)
+            default = DEFAULT_PARAMS["regime_factor"][regime]
+            mixed = math.exp(w * math.log(value) + (1 - w) * math.log(default))
+            factors[regime] = round(min(max(mixed, 0.2), 5.0), 3)
+        self.params["regime_factor"] = factors
+        return True
 
     @staticmethod
     def _without_legacy(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:

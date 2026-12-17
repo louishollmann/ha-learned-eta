@@ -517,3 +517,53 @@ async def test_ventilation_follows_door_and_neighbour(
     assert coupling() == "separate"
     assert tracker.engine.run.segments[-1].regime == "separate"
     assert reached == []
+
+
+async def test_weather_is_logged_while_airing(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory
+) -> None:
+    hass.states.async_set("binary_sensor.window", "off")
+    hass.states.async_set("sensor.co2", "800")
+    hass.states.async_set("sensor.indoor", "21")
+    wind = {
+        "temperature": 5,
+        "temperature_unit": "°C",
+        "wind_speed": 7.2,
+        "wind_speed_unit": "km/h",
+    }
+    hass.states.async_set("weather.home", "cloudy", wind)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Bedroom",
+        data={"kind": "ventilation"},
+        options={
+            "co2_entity": "sensor.co2",
+            "window_entities": ["binary_sensor.window"],
+            "indoor_temperature_entity": "sensor.indoor",
+            "weather_entity": "weather.home",
+            "target_offset": 50,
+            "initial_baseline": 395,
+        },
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    finished = async_capture_events(hass, f"{DOMAIN}_finished")
+
+    hass.states.async_set("binary_sensor.window", "on")
+    await hass.async_block_till_done()
+    for speed in (14.4, 21.6):  # km/h: 4 and 6 m/s
+        freezer.tick(timedelta(seconds=60))
+        hass.states.async_set("weather.home", "cloudy", {**wind, "wind_speed": speed})
+        await hass.async_block_till_done()
+    hass.states.async_set("binary_sensor.window", "off")
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=15))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+    assert len(finished) == 1
+    data = finished[0].data
+    assert data["wind_max"] == 6.0
+    assert [row[3] for row in data["inputs"]] == [2.0, 4.0, 6.0]
+    assert 2.0 < data["wind_mean"] < 6.0

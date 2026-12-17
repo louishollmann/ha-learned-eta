@@ -562,6 +562,18 @@ class VentilationTracker(BaseTracker):
             self._track([self.presence_entity], self._on_presence)
         if self.doors:
             self._track([*self.doors, *self.neighbour_windows], self._on_coupling)
+        # keep a log of what the weather did during an airing
+        sources = [
+            e
+            for e in (
+                self.indoor_entity,
+                self.weather_entity,
+                self.outdoor_entity,
+                self.wind_entity,
+            )
+            if e
+        ]
+        self._track(sources, self._on_inputs)
 
     async def async_unload(self) -> None:
         await super().async_unload()
@@ -613,6 +625,7 @@ class VentilationTracker(BaseTracker):
             self.engine.on_co2(max(_ts(state), self.engine.run.segments[-1].samples[-1][0]), value)
         self.engine.set_occupied(self._occupied() or self.engine.run.occupied)
         self.engine.regime_changed(now, self._regime())
+        self._log_inputs(now)
         _LOGGER.info("%s: continuing the airing from before the restart", self.entry.title)
         self.estimate = self.engine.tick(now)
         self._start_ticking()
@@ -832,6 +845,22 @@ class VentilationTracker(BaseTracker):
         self._co2_bad_since = None
         if self.engine.run is not None and new is not None:
             self.engine.on_co2(_ts(new), value)
+
+    @callback
+    def _on_inputs(self, event: Event[EventStateChangedData]) -> None:
+        if self.engine.run is not None:
+            self._log_inputs(dt_util.utcnow().timestamp())
+
+    def _inputs_now(self) -> tuple[float | None, float | None, float | None]:
+        indoor = None
+        if self.indoor_entity:
+            st = self.hass.states.get(self.indoor_entity)
+            indoor = self._temp_c(st, _float(st))
+        outdoor, wind = self._outdoor_and_wind()
+        return indoor, outdoor, wind
+
+    def _log_inputs(self, now: float) -> None:
+        self.engine.set_inputs(now, *self._inputs_now())
 
     @callback
     def _on_presence(self, event: Event[EventStateChangedData]) -> None:

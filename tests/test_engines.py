@@ -322,3 +322,80 @@ def test_old_runs_without_regime_drop_out_once_enough_marked_runs_exist() -> Non
     _feed(engine, run, REGIME_SEPARATE)  # the eighth marked run
     assert all("regime" in r for r in engine.params["runs"])
     assert engine.params["k"] < 0.1  # the legacy rate of 0.5 no longer pulls it up
+
+
+def _synthetic_run(k: float, c: float, factor: float, wind_of, regime: str, seed: int = 0) -> dict:
+    """A decay with a wind that changes while it runs, sampled like the real sensor."""
+    import random
+
+    rng = random.Random(seed)
+    level, eq, indoor, outdoor = 900.0, 395.0, 21.0, 5.0
+    co2, t = [], 0.0
+    while t <= 900:
+        co2.append([round(t), round(level + rng.uniform(-2, 2))])
+        lam = k * factor * math.sqrt(abs(indoor - outdoor) + c * wind_of(t) ** 2)
+        level = eq + (level - eq) * math.exp(-lam * 30 / 60)
+        t += 30
+    inputs = [[0, indoor, outdoor, wind_of(0)]]
+    for t in range(60, 900, 60):
+        inputs.append([t, indoor, outdoor, round(wind_of(t), 2)])
+    return {"regime": regime, "eq": 395.0, "occ": False, "co2": co2, "inputs": inputs}
+
+
+def test_model_is_fitted_to_curves_with_a_changing_wind() -> None:
+    from custom_components.learned_eta.engine.curves import fit_model
+
+    curves = [
+        _synthetic_run(
+            0.05,
+            1.0,
+            1.0,
+            lambda t, s=s: 1.0 + 4.0 * (t / 900) * (s % 3 + 1) / 3,
+            REGIME_SEPARATE,
+            seed=s,
+        )
+        for s in range(8)
+    ]
+    k, c, n = fit_model(curves, 395.0, 1.0)
+    assert n == 8
+    assert k == pytest.approx(0.05, rel=0.15)
+    assert c == pytest.approx(1.0, abs=1.1)
+
+
+def test_coupling_factor_is_fitted_to_curves() -> None:
+    from custom_components.learned_eta.engine.curves import fit_factor
+
+    curves = [
+        _synthetic_run(0.05, 1.0, 1.8, lambda t: 2.0 + (t % 300) / 300, REGIME_DRAFT, seed=s)
+        for s in range(3)
+    ]
+    factor, n = fit_factor(curves, 395.0, 0.05, 1.0)
+    assert n == 3
+    assert factor == pytest.approx(1.8, rel=0.1)
+
+
+def test_engine_learns_from_curves_once_there_are_enough() -> None:
+    engine = VentilationEngine({"baseline": 395.0})
+    run = VENT["wide_open_windy"]
+    for _ in range(6):
+        engine.start(0.0, run["start_co2"], run["indoor"], run["outdoor"], 3.0)
+        engine.set_inputs(30.0, run["indoor"], run["outdoor"], 5.0)  # the wind picks up
+        for t, v in run["co2"]:
+            engine.on_co2(t, v)
+            engine.tick(t)
+        summary = engine.finish(run["end_s"])
+    assert len(engine.params["curves"]) == 6
+    assert summary["wind_max"] == 5.0 and 3.0 < summary["wind_mean"] < 5.0
+    assert [row[3] for row in summary["inputs"]] == [3.0, 5.0]
+    curve = engine.params["curves"][-1]
+    assert [row[3] for row in curve["inputs"]][-1] == 5.0
+    assert engine.params["k"] != 0.04  # fitted, not the default
+
+
+def test_inputs_are_only_logged_when_they_change() -> None:
+    engine = VentilationEngine({"baseline": 395.0})
+    engine.start(0.0, 800, 21.0, 5.0, 2.0)
+    engine.set_inputs(10.0, 21.02, 5.0, 2.03)  # below the step
+    engine.set_inputs(20.0, 21.0, 5.0, None)  # unknown keeps the last wind
+    engine.set_inputs(30.0, 21.0, 5.0, 3.0)
+    assert [row[3] for row in engine.run.inputs] == [2.0, 3.0]

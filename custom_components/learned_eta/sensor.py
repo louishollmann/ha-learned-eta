@@ -79,10 +79,11 @@ class PhaseSensor(_Base):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        params = {k: v for k, v in self.tracker.params.items() if k != "runs"}
+        params = {k: v for k, v in self.tracker.params.items() if k not in ("runs", "curves")}
         return {
             **self.tracker.details(),
             "learned": params,
             "runs": len(self.tracker.runs),
+            "curves": len(self.tracker.params.get("curves", [])),
             "last_run": self.tracker.runs[-1] if self.tracker.runs else None,
         }
